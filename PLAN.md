@@ -20,6 +20,8 @@ attorney approval gates on every consequential output. Target: deployed public-d
 | 2026-12-08 | Mandatory engineering standards adopted. | Recorded in `AGENTS.md`; applied to all work below. |
 | 2026-12-08 | No commits, pushes, deployments, or costs without approval. | Git repository initialized locally with no commits, no remote. |
 | 2026-12-08 | Implement all unblocked code-level WPs without per-WP approval; build acquisition tooling but do not run it. | WP02 tooling done; execution blocked. |
+| 2026-12-09 | Remediate audit findings on bugfix branches; do not commit or push a remediation until it is independently reviewed and approved. | LEX-001 implemented on `bugfix/lex-001-accuracy-security-remediation`, uncommitted, awaiting review. Findings tracked in `REMEDIATION.md`. |
+| 2026-12-09 | LEX-001 provisionally approved subject to a second-pass review (graph disclosure, case-name identity, omissions and qualifications, short quotations, integrity vs verdict, revocation boundaries, deployment budget limits); defer audit-volume hardening to LEX-012. | Second pass implemented on the same branch, uncommitted, awaiting review. |
 
 ## 3. Delivery realism (stated plainly)
 
@@ -170,6 +172,25 @@ tested only with labelled MOCK backends.
   profile, CI jobs for datastores and the frontend. A local stack smoke test passed
   (`DEPLOYMENT.md`). No cloud deployment (OPEN-7). OpenTelemetry not wired.
 
+### LEX-001 — Accuracy and security remediation (final review passed; merged to develop)
+Audit findings F1, F2, F3, F4, F6, F7, F14 and F15 were each confirmed against the code and
+remediated with regression and adversarial tests; per-finding detail, behavior changes and
+remaining limitations are in `REMEDIATION.md`. The owner provisionally approved the first
+pass subject to a second pass, which is also implemented. In short: bracket substitutions
+and every interior omission are ALTERED, and partial quotations that leave out a flagged
+qualification of their sentence are TRUNCATED (neither is verified); a fabricated quotation
+gives INTEGRITY_FAILURE (not a verdict on the proposition); a positive status needs a
+substantial verified quotation (a whole sentence or 8+ words) and every cited authority
+confirmed under its whole, correct name (else NAME_MISMATCH / NAME_AMBIGUOUS); uploads must
+declare a classification and are admitted before persistence; the shared corpus is
+PUBLIC-only on every write and read path, including the graph neighbor view; the run's
+creator is re-authorized before every retrieval, evidence load, model call and output
+write; budgets are bounded by a deployment ceiling within hard ceilings; refusals and
+actor-less events are audited under the tenant. A final independent review found and fixed
+two P1 defects (a fabricated docket listed beside a real one; a model "contradicted" verdict
+without verified evidence). Accuracy on real legal text is unmeasured. Remaining
+limitations are assigned to future phases in `REMEDIATION.md`.
+
 ### WP17 — End-to-end acceptance (blocked)
 Needs: (1) an authorized real corpus (OPEN-2); (2) approved model providers and budget
 (OPEN-6); (3) an attorney-labelled benchmark with a held-out split; (4) a hosting decision
@@ -194,7 +215,7 @@ Needs: (1) an authorized real corpus (OPEN-2); (2) approved model providers and 
 
 | Id | Decision | Default until decided |
 |---|---|---|
-| OPEN-1 | Initialize a git repository (`main` + `develop`) | **Resolved 2026-12-09**: owner-approved baseline commit `3f8bf90` ("Initial codebase") pushed to the private GitHub repository `vishnup22/lexgraph-ai` as both `develop` and `main`; `main` is the default branch and stays at the baseline until the owner approves synchronization. Work continues on `develop`. The first CI run failed at action setup (unresolvable `setup-uv@v10` tag; pnpm version not read from `services/web/package.json`); the follow-up commit "Fix CI configuration" pins every action to a release commit SHA and fixes the pnpm setup |
+| OPEN-1 | Initialize a git repository (`main` + `develop`) | **Resolved 2026-12-09**: owner-approved baseline commit `3f8bf90` ("Initial codebase") pushed to the private GitHub repository `vishnup22/lexgraph-ai` as both `develop` and `main`; `main` is the default branch and stays at the baseline until the owner approves synchronization. Work continues on `develop`. The first CI run failed at action setup (unresolvable `setup-uv@v10` tag; pnpm version not read from `services/web/package.json`); the follow-up commit "Fix CI configuration" (`1b294ac`) pins every action to a release commit SHA and fixes the pnpm setup. CI passed on `develop`; with owner approval `main` was fast-forwarded to `1b294ac` and CI passed on `main` |
 | OPEN-2 | Lift the government-data directive for WP02 | Synthetic fixtures only |
 | OPEN-3 | Orchestration framework | **Decided in code (ADR-0004)**: in-house persistent engine; owner may revisit |
 | OPEN-4 | Graph store | Neo4j behind the `GraphStore` protocol (ADR-0003); replaceable |
@@ -234,3 +255,7 @@ further government sources were accessed afterwards.
 | 2026-12-08 | Directive | Government data paused; the owner asked to focus on code. Engineering standards adopted (`AGENTS.md`). WP01 and WP03a started. |
 | 2026-12-08 | WP01 + WP03a | Implemented and reviewed. 183 tests pass, 100% line and branch coverage, all gates clean, also verified on Python 3.12. Review found and fixed 3 defects (silent registry overwrite, uncaught oversized input, unbounded paragraph ordinal); 2 more were caught by tests (trailing-newline id acceptance, B-number boundaries). ADR-0001 and ADR-0002 written. |
 | 2026-12-08 | WP02 tooling, WP03b–WP16 (code level) | Git initialized locally (no commits, no remote). Implemented persistence, acquisition tooling (not executed), ontology, retrieval, gateway, workflows, verification, agents, security, API and CLI, web UI, evaluation harness, containers and CI definitions. Final run: 352 Python tests pass with integration required (PostgreSQL, Neo4j, Qdrant live), total coverage 97.83%; ruff, mypy strict, vulture and pip-audit clean. Web: 10 unit and 4 MOCKED-API Playwright tests pass; tsc, ESLint, Prettier and `pnpm audit` clean. A local compose smoke test passed (login, search, matter, graph indexing, ontology endpoint through the nginx proxy). Review and smoke testing found and fixed 5 defects, each with a regression test: (1) login failure accounting was rolled back; (2) the CLI printed tracebacks for operator errors; (3) the Neo4j test fixture wiped the whole shared database; (4) the container leaked resources when construction failed; (5) the gateway accepted route files missing a prompt's role. No accuracy results exist. Blocked: WP02 execution (OPEN-2), WP14 benchmark, WP16 cloud (OPEN-7), WP17. |
+| 2026-12-09 | Baseline + CI | Owner-approved baseline: commit `3f8bf90` pushed to the private GitHub repository as `develop` and `main`. First CI run failed at action setup; `1b294ac` "Fix CI configuration" pinned every action to a release SHA and fixed pnpm setup. CI green on `develop`, then `main` fast-forwarded to `1b294ac` (CI green: 352 tests on Python 3.12 and 3.14, web, gitleaks). |
+| 2026-12-09 | LEX-001 (uncommitted, pending review) | Audit findings F1–F4, F6, F7, F14, F15 confirmed against the code and remediated (`REMEDIATION.md`). Final local run with integration required: 393 Python tests pass (352 before), 0 skipped, total coverage 97.91%; ruff, mypy strict, vulture, pip-audit clean. Web: tsc, ESLint, Prettier clean; 10 unit and 5 MOCKED-API Playwright tests pass. Two existing tests encoded the defects and were corrected with inline justification (substitution "[the protester's]" accepted as EDITED; a fixture record titled "Beta" for a citation naming "Placeholder Analytics Corp."); one fixture title was corrected; a shared login rate limiter was isolated per test. Found during the work: invalid workflow payloads returned 500 (now 422). |
+| 2026-12-09 | LEX-001 second pass (uncommitted, pending review) | Seven owner concerns addressed (`REMEDIATION.md`): graph neighbor view checks every corpus reference at read time; whole-name case identity with NAME_AMBIGUOUS; all interior omissions ALTERED and qualification-dropping fragments TRUNCATED, with context from the whole paragraph; substantial-quotation rule for positive statuses; INTEGRITY_FAILURE separated from verdicts; re-authorization before every retrieval, evidence load, model call and output write; deployment budget ceiling within the hard ceilings. Final local run with integration required: 428 Python tests pass, 0 skipped, total coverage 97.98%; ruff, mypy strict, vulture, pip-audit, pre-commit (incl. gitleaks) clean. Web: tsc, ESLint, Prettier clean; 10 unit and 5 MOCKED-API Playwright tests pass; pnpm audit clean. Existing tests changed with inline justification: quotation tests that relied on omissions or fragments now expect ALTERED/TRUNCATED or quote whole sentences; the integration mock model quotes whole sentences; a fabricated assertion expects `integrity_failure`; one entity-designator case is NAME_AMBIGUOUS; synthetic dev gold label q-3 changed to not verified. Also fixed: a leading ellipsis was treated as an interior omission; the unused `WorkflowEngine` `lease` parameter was removed. |
+| 2026-12-09 | LEX-001 final review | Independent read-only reviewer over the full branch diff (428 tests passing at review). Fixed the two P1 findings and three P2 findings (interpretive graph nodes fail closed; Decision labels shown by key; attribution/rejection words flagged). 434 Python tests pass, total coverage 98.02%; ruff, mypy, vulture clean. Remaining limitations assigned to LEX-002, LEX-006, LEX-012, the ontology phase and the evaluation phase in `REMEDIATION.md`. Owner-approved: commit, push, PR into `develop`, merge after CI. |

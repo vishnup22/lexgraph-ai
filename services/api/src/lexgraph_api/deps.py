@@ -43,9 +43,11 @@ async def current_actor(
     if request.method not in _SAFE_METHODS and request.headers.get(CSRF_HEADER) != "1":
         raise HTTPException(status.HTTP_403_FORBIDDEN, "missing CSRF header")
     try:
-        return await services.security.resolve_session(token)
+        actor = await services.security.resolve_session(token)
     except AuthenticationError as error:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, str(error)) from error
+    request.state.actor = actor  # lets a refused request be audited against its actor
+    return actor
 
 
 ActorDep = Annotated[Actor, Depends(current_actor)]

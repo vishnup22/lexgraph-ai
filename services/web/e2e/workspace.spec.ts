@@ -108,7 +108,12 @@ const DOCUMENT = {
   ],
 };
 
-async function mockApi(page: Page, actor: object | null, decisions: unknown[] = []) {
+async function mockApi(
+  page: Page,
+  actor: object | null,
+  decisions: unknown[] = [],
+  started: unknown[] = [],
+) {
   let session = actor;
   const steps = [
     {
@@ -131,6 +136,10 @@ async function mockApi(page: Page, actor: object | null, decisions: unknown[] = 
     ],
     "GET /api/matters/m1/runs": () => [[RUN], 200],
     "GET /api/runs/r1": () => [{ run: RUN, steps, gates: [GATE] }, 200],
+    "POST /api/matters/m1/runs": (route) => {
+      started.push(route.request().postDataJSON());
+      return [{ run_id: "r1" }, 202];
+    },
     "POST /api/gates/g1/decision": (route) => {
       decisions.push(route.request().postDataJSON());
       return [{ status: "approved" }, 200];
@@ -205,4 +214,23 @@ test("evidence links open the reader with the exact span highlighted", async ({ 
   await expect(paragraph.locator("mark.bg-amber-300")).toHaveText("The agency");
   await expect(paragraph.locator("mark.bg-sky-100")).toHaveText("FAR 9.505");
   await expect(paragraph).toContainText("The agency relied on FAR 9.505.");
+});
+
+test("a brief upload cannot start until its classification is declared", async ({ page }) => {
+  const started: unknown[] = [];
+  await mockApi(page, ATTORNEY, [], started);
+  await page.goto("/#/matters/m1");
+  await page.getByLabel("Workflow").selectOption("brief_verification");
+  await page.getByLabel("Brief title").fill("Synthetic brief");
+  await page.getByLabel("Brief text").fill("Synthetic brief text. ".repeat(12));
+  await expect(page.getByLabel("Classification")).toHaveValue("");
+  await page.getByRole("button", { name: "Start" }).click();
+  expect(started).toEqual([]); // the browser blocks submission: no request is sent
+  await page.getByLabel("Classification").selectOption("Confidential");
+  await page.getByRole("button", { name: "Start" }).click();
+  await expect.poll(() => started.length).toBe(1);
+  expect(started[0]).toMatchObject({
+    workflow_type: "brief_verification",
+    payload: { title: "Synthetic brief", classification: 2 },
+  });
 });

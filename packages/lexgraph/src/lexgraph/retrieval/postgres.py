@@ -11,6 +11,7 @@ from psycopg import sql
 from lexgraph.citations.extract import extract_citations
 from lexgraph.citations.patterns import CitationKind
 from lexgraph.documents.model import ParagraphKind
+from lexgraph.persistence.corpus import SHARED_CORPUS_CLASSIFICATION
 from lexgraph.persistence.database import Database
 from lexgraph.retrieval.types import Hit, MetadataFilter, Passage, RetrievalMethod
 
@@ -44,10 +45,12 @@ def _filter_sql(flt: MetadataFilter) -> tuple[sql.Composed, list[Any]]:
     return sql.SQL(" AND ").join(clauses), params
 
 
+# Only shared-corpus (PUBLIC) versions are ever retrieved, whatever a snapshot contains.
 _SNAPSHOT_JOIN = sql.SQL(
     " FROM paragraphs p JOIN document_versions v ON v.version_id = p.version_id"
+    " AND v.classification = {classification}"
     " JOIN snapshot_versions s ON s.version_id = v.version_id AND s.snapshot_id = %s"
-)
+).format(classification=sql.Literal(int(SHARED_CORPUS_CLASSIFICATION)))
 
 
 class PostgresRetrieval:

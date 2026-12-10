@@ -5,15 +5,24 @@ from collections.abc import Callable
 import psycopg
 import pytest
 
-from lexgraph.common.errors import IntegrityError
+from lexgraph.common.errors import IntegrityError, PolicyViolationError
 from lexgraph.documents.builder import SourceDocument
 from lexgraph.documents.model import DataClassification
-from lexgraph.ingestion.pipeline import AcceptedDocument, normalize_source
-from lexgraph.persistence.corpus import CorpusRepository, StoreStatus
+from lexgraph.ingestion.pipeline import AcceptedDocument, NormalizationConfig, normalize_source
+from lexgraph.persistence.corpus import (
+    CorpusRepository,
+    StoreStatus,
+    _insert_acquisition,
+    _insert_version,
+)
 from lexgraph.persistence.database import Database
 from lexgraph.persistence.ingest import ingest_sources
 from lexgraph.persistence.migrations import apply_migrations
 from lexgraph.persistence.snapshots import SnapshotError, SnapshotRepository
+from lexgraph.policy.classification import ClassificationPolicy
+from lexgraph.retrieval.postgres import PostgresRetrieval
+from lexgraph.retrieval.types import MetadataFilter
+from lexgraph.verification.lookup import SnapshotDecisionLookup
 
 pytestmark = pytest.mark.anyio
 SourceFactory = Callable[..., SourceDocument]
@@ -207,3 +216,47 @@ async def test_snapshot_validation(database: Database) -> None:
         await snapshots.create("ghost", ["synthetic:x@" + "0" * 16])
     with pytest.raises(SnapshotError, match="unknown snapshot"):
         await snapshots.activate(999)
+
+
+async def test_shared_corpus_is_public_only(
+    database: Database, alpha_text: str, make_source: SourceFactory
+) -> None:
+    """LEX-001 F7: the cross-tenant corpus refuses non-public documents and never serves one,
+    even a row written before the rule existed."""
+    repo = CorpusRepository(database)
+    permissive = NormalizationConfig(
+        policy=ClassificationPolicy(max_classification=DataClassification.PRIVILEGED)
+    )
+    secret = normalize_source(
+        make_source(alpha_text, classification=DataClassification.CONFIDENTIAL), permissive
+    )
+    assert isinstance(secret, AcceptedDocument)
+    with pytest.raises(PolicyViolationError, match="PUBLIC documents only"):
+        await repo.store_accepted(secret)
+    assert await _count(database, "document_versions") == 0
+
+    # A row stored before LEX-001 (written directly, bypassing the repository's refusal).
+    async with database.transaction() as conn:
+        await conn.execute(
+            "INSERT INTO source_documents (document_id, source_system, source_key)"
+            " VALUES (%s, 'synthetic', 'b-900001.2')",
+            (secret.version.document_id,),
+        )
+        await _insert_version(conn, secret)
+        await _insert_acquisition(conn, secret.version)
+    version_id = secret.version.version_id
+    assert await repo.load_version(version_id) is None
+    assert await repo.load_versions([version_id]) == []
+    assert await repo.latest_version_ids() == []
+    assert await repo.versions_for_docket("B-900001.2") == []
+
+    snapshot = await SnapshotRepository(database).create("legacy", [version_id])
+    retrieval = PostgresRetrieval(database)
+    flt = MetadataFilter()
+    assert await retrieval.lexical("evaluation documented", snapshot.snapshot_id, flt, 10) == []
+    assert await retrieval.citation_lookup("B-900001.2", snapshot.snapshot_id, flt, 10) == []
+    paragraph_ids = [p.paragraph_id for p in secret.version.paragraphs]
+    passages, _stale = await retrieval.load_passages(paragraph_ids, snapshot.snapshot_id)
+    assert passages == {}
+    lookup = SnapshotDecisionLookup(database, snapshot.snapshot_id)
+    assert await lookup.find_dockets(["B-900001.2"]) == {}

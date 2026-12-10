@@ -7,6 +7,7 @@ const ASSERTION_STYLE: Record<AssertionStatus, string> = {
   unsupported: "bg-red-100 text-red-900",
   contradicted: "bg-red-200 text-red-950",
   unverified: "bg-stone-200 text-stone-900",
+  integrity_failure: "bg-orange-100 text-orange-900",
 };
 
 const RUN_STYLE: Record<RunStatus, string> = {

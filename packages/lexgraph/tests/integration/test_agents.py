@@ -14,10 +14,11 @@ from datetime import date
 from pathlib import Path
 
 import pytest
-from pydantic import SecretStr
+from pydantic import SecretStr, ValidationError
 
 from lexgraph.agents import workflow_definitions
 from lexgraph.agents.research import AgentServices
+from lexgraph.common.errors import PolicyViolationError
 from lexgraph.documents.builder import SourceDocument
 from lexgraph.gateway.client import ChatRequest, ChatResult
 from lexgraph.gateway.config import GatewayConfig, ModelRole, ModelRoute
@@ -45,6 +46,13 @@ FABRICATED = "The agency is always entitled to deference no matter what."
 
 def _blocks(text: str) -> list[tuple[str, str]]:
     return _BLOCK.findall(text)
+
+
+def _sentence(text: str) -> str:
+    """A passage's first whole sentence. LEX-001 second pass: the mock used to quote raw
+    40-60 character slices, which can leave out a qualification from the same sentence and
+    are now (correctly) TRUNCATED; a well-behaved model quotes whole sentences."""
+    return re.split(r"(?<=[.?!])\s+(?=[A-Z])", text, maxsplit=1)[0]
 
 
 class RuleBasedModel:
@@ -76,12 +84,22 @@ class RuleBasedModel:
                         {
                             "argument": "The record may be adequate.",
                             "kind": "factual_gap",
-                            "support": [{"evidence_id": blocks[0][0], "quote": blocks[0][1][:40]}],
+                            "support": [
+                                {"evidence_id": blocks[0][0], "quote": _sentence(blocks[0][1])}
+                            ],
                         },
                         {
                             "argument": "Invented precedent.",
                             "kind": "adverse_authority",
                             "support": [{"evidence_id": blocks[0][0], "quote": FABRICATED}],
+                        },
+                        {
+                            "argument": "Half-invented precedent.",
+                            "kind": "adverse_authority",
+                            "support": [
+                                {"evidence_id": blocks[0][0], "quote": _sentence(blocks[0][1])},
+                                {"evidence_id": blocks[0][0], "quote": FABRICATED},
+                            ],
                         },
                     ],
                     "unsupported_concerns": ["timeliness"],
@@ -120,7 +138,7 @@ class RuleBasedModel:
                 {
                     "text": "The evaluation must be documented.",
                     "kind": "rule",
-                    "support": [{"evidence_id": evidence_id, "quote": text[:60]}],
+                    "support": [{"evidence_id": evidence_id, "quote": _sentence(text)}],
                 },
                 {
                     "text": FABRICATED,
@@ -137,7 +155,7 @@ class RuleBasedModel:
         return {
             "verdict": "supported",
             "rationale": "The passage states it.",
-            "quotes": [{"evidence_id": evidence_id, "quote": text[:50]}],
+            "quotes": [{"evidence_id": evidence_id, "quote": _sentence(text)}],
         }
 
 
@@ -214,11 +232,14 @@ async def test_research_workflow_end_to_end(
     outputs = await run_to_gate(engine, actor, request)
     report = outputs["report"]
     statuses = [a["status"] for a in report["assertions"]]
-    assert statuses == ["supported", "unsupported"]  # the fabricated quotation is caught
+    # The fabricated quotation is caught as an integrity failure (LEX-001 second pass: not
+    # the semantic verdict "unsupported").
+    assert statuses == ["supported", "integrity_failure"]
     fabricated = report["assertions"][1]
     assert fabricated["support"][0]["match"] == "not_found"
     assert fabricated["verifier_verdict"] is None  # never sent to the verifier
-    assert [c["supported"] for c in report["counterarguments"]] == [True, False]
+    # LEX-001 F3: a genuine quotation does not rescue a counterargument with a fabricated one.
+    assert [c["supported"] for c in report["counterarguments"]] == [True, False, False]
     assert report["unanswered"] == ["remedy"]
     assert "Absence of an authority" in report["coverage_note"]
     assert report["disclaimer"].startswith("DRAFT")
@@ -240,7 +261,7 @@ async def test_brief_workflow_and_policy(
         matter_id=matter,
         workflow_type="brief_verification",
         snapshot_id=snapshot_id,
-        payload={"title": "Synthetic brief", "text": text},
+        payload={"title": "Synthetic brief", "text": text, "classification": 0},
     )
     outputs = await run_to_gate(engine, actor, request)
     report = outputs["report"]
@@ -250,13 +271,61 @@ async def test_brief_workflow_and_policy(
     assert assessed["status"] == "supported"
     assert [c["status"] for c in assessed["citations"]] == ["verified"]
 
-    blocked = request.model_copy(
-        update={"payload": {"title": "x", "text": text, "classification": 4}}
+    # LEX-001 F6: refused when the run is started, before the upload text is persisted.
+    database = engine._store.database
+    before = await WorkflowStore(database).runs_for_matter(actor.tenant_id, matter, 50)
+    for level, reason in [(4, "export-controlled"), (2, "CONFIDENTIAL exceeds admitted PUBLIC")]:
+        blocked = request.model_copy(
+            update={"payload": {"title": "x", "text": text, "classification": level}}
+        )
+        with pytest.raises(PolicyViolationError, match=reason):
+            await engine.start(actor, blocked)
+    unlabelled = request.model_copy(update={"payload": {"title": "x", "text": text}})
+    with pytest.raises(ValidationError, match="classification"):
+        await engine.start(actor, unlabelled)  # no default: never assumed public
+    after = await WorkflowStore(database).runs_for_matter(actor.tenant_id, matter, 50)
+    assert after == before
+
+
+async def test_revoked_creator_stops_before_retrieval_and_inference(
+    setup: tuple[WorkflowEngine, Actor, uuid.UUID, int, RuleBasedModel],
+) -> None:
+    """LEX-001 F7: the worker re-authorizes the run's creator before every step."""
+    engine, actor, matter, snapshot_id, model = setup
+    request = RunRequest(
+        matter_id=matter,
+        workflow_type="research",
+        snapshot_id=snapshot_id,
+        payload={"question": "Must an agency document its evaluation?"},
     )
-    run_id = await engine.start(actor, blocked)
-    await engine.run_next()
-    await engine.run_next()
-    run = await engine.get_run(actor, run_id)
-    assert run.status is RunStatus.FAILED
-    assert run.error is not None
-    assert "export-controlled" in run.error
+    run_id = await engine.start(actor, request)
+    database = engine._store.database
+    async with database.transaction() as conn:
+        await conn.execute(
+            "DELETE FROM matter_members WHERE matter_id = %s AND user_id = %s",
+            (matter, actor.user_id),
+        )
+    assert await engine.run_next() == run_id
+    assert model.calls == []  # no planning, retrieval or model call happened
+    async with database.transaction() as conn:
+        run = await (
+            await conn.execute(
+                "SELECT status, error FROM workflow_runs WHERE run_id = %s", (run_id,)
+            )
+        ).fetchone()
+        denial = await (
+            await conn.execute(
+                "SELECT tenant_id, actor_id, target FROM audit_log WHERE action = 'security.denied'"
+            )
+        ).fetchone()
+    assert run is not None
+    assert (run["status"], run["error"]) == (
+        "failed",
+        "run creator is no longer authorized for this matter",
+    )
+    assert denial == {
+        "tenant_id": "firm-a",
+        "actor_id": actor.user_id,
+        "target": f"workflow_run:{run_id}",
+    }
+    assert await WorkflowStore(database).outputs(run_id) == {}

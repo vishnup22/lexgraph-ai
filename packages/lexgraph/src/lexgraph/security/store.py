@@ -5,7 +5,10 @@
   ``LOCKOUT``. Error messages never reveal whether the email exists.
 * Every matter read or write goes through :meth:`require_matter`, which enforces tenant
   isolation and matter membership server-side.
-* Audit records are written in the same transaction as the action they describe.
+* Audit records are written in the same transaction as the action they describe. Events
+  with no authenticated actor (failed logins, bootstrap actions) still carry the tenant, so
+  the tenant's auditors see them. Refused requests are recorded in their own transaction
+  (``record_denial``), because the refused request itself is rolled back.
 """
 
 import secrets
@@ -29,6 +32,21 @@ SESSION_LIFETIME = timedelta(hours=8)
 _INVALID = "invalid email or password"
 
 
+async def _append(
+    conn: Connection,
+    who: tuple[str | None, uuid.UUID | None],
+    action: str,
+    target: str,
+    detail: dict[str, Any] | None,
+) -> None:
+    """Append one audit record (tenant, actor) in the caller's transaction."""
+    await conn.execute(
+        "INSERT INTO audit_log (tenant_id, actor_id, action, target, detail, correlation_id)"
+        " VALUES (%s, %s, %s, %s, %s, %s)",
+        (*who, action, target, Jsonb(detail or {}), correlation_id_var.get()),
+    )
+
+
 async def audit(
     conn: Connection,
     actor: Actor | None,
@@ -37,18 +55,15 @@ async def audit(
     detail: dict[str, Any] | None = None,
 ) -> None:
     """Append an audit record in the caller's transaction, tagged with the correlation id."""
-    await conn.execute(
-        "INSERT INTO audit_log (tenant_id, actor_id, action, target, detail, correlation_id)"
-        " VALUES (%s, %s, %s, %s, %s, %s)",
-        (
-            actor.tenant_id if actor else None,
-            actor.user_id if actor else None,
-            action,
-            target,
-            Jsonb(detail or {}),
-            correlation_id_var.get(),
-        ),
-    )
+    who = (actor.tenant_id, actor.user_id) if actor else (None, None)
+    await _append(conn, who, action, target, detail)
+
+
+async def tenant_audit(
+    conn: Connection, tenant_id: str, action: str, target: str, detail: dict[str, Any]
+) -> None:
+    """An event with no authenticated actor, attributed to the tenant it concerns."""
+    await _append(conn, (tenant_id, None), action, target, detail)
 
 
 class NewUser(BaseModel):
@@ -75,7 +90,7 @@ class SecurityRepository:
             await conn.execute(
                 "INSERT INTO tenants (tenant_id, name) VALUES (%s, %s)", (tenant_id, name)
             )
-            await audit(conn, None, "tenant.create", tenant_id)
+            await tenant_audit(conn, tenant_id, "tenant.create", tenant_id, {})
 
     async def create_user(self, admin: Actor | None, user: NewUser) -> uuid.UUID:
         """Create a user. ``admin`` None is the bootstrap path used only by the admin CLI."""
@@ -92,7 +107,8 @@ class SecurityRepository:
                 (user_id, user.tenant_id, user.email, user.name, password_hash, user.role),
             )
             detail = {"role": user.role.value, "tenant_id": user.tenant_id}
-            await audit(conn, admin, "user.create", str(user_id), detail)
+            who = (user.tenant_id, admin.user_id if admin else None)  # same tenant when admin
+            await _append(conn, who, "user.create", str(user_id), detail)
         return user_id
 
     async def login(self, email: str, password: str) -> tuple[str, Actor]:
@@ -142,7 +158,9 @@ class SecurityRepository:
             (0 if lock_until else failures, lock_until, row["user_id"]),
         )
         detail = {"locked": lock_until is not None or locked}
-        await audit(conn, None, "session.login_failed", str(row["user_id"]), detail)
+        await tenant_audit(
+            conn, row["tenant_id"], "session.login_failed", str(row["user_id"]), detail
+        )
 
     async def resolve_session(self, token: str) -> Actor:
         async with self._db.transaction() as conn:
@@ -213,6 +231,29 @@ class SecurityRepository:
         if row is None:
             # Same message whether the matter is missing or belongs to someone else.
             raise AuthorizationError("matter not found")
+
+    async def record_denial(
+        self, who: tuple[str, uuid.UUID | None], target: str, reason: str
+    ) -> None:
+        """Audit a refused request (tenant, actor) in its own committed transaction."""
+        async with self._db.transaction() as conn:
+            await _append(conn, who, "security.denied", target, {"reason": reason})
+
+    async def may_run(self, user_id: uuid.UUID, tenant_id: str, matter_id: uuid.UUID) -> bool:
+        """Whether a run's creator is still active, in the tenant, a member of the matter and
+        allowed to run workflows. Checked before every step a worker executes."""
+        async with self._db.transaction() as conn:
+            row = await (
+                await conn.execute(
+                    "SELECT u.* FROM users u"
+                    " JOIN matter_members mm ON mm.user_id = u.user_id"
+                    " JOIN matters m ON m.matter_id = mm.matter_id"
+                    " WHERE u.user_id = %s AND u.is_active AND u.tenant_id = %s"
+                    " AND m.tenant_id = %s AND m.matter_id = %s",
+                    (user_id, tenant_id, tenant_id, matter_id),
+                )
+            ).fetchone()
+        return row is not None and _actor(row).can(Permission.RUN_WORKFLOW)
 
     async def matters_for(self, actor: Actor) -> list[dict[str, Any]]:
         actor.require(Permission.VIEW_MATTER)

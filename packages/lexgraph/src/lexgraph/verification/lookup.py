@@ -1,7 +1,9 @@
-"""PostgreSQL implementation of :class:`DecisionLookup`, restricted to one corpus snapshot."""
+"""PostgreSQL implementation of :class:`DecisionLookup`, restricted to one corpus snapshot
+and to shared-corpus (PUBLIC) versions."""
 
 from collections.abc import Mapping, Sequence
 
+from lexgraph.persistence.corpus import SHARED_CORPUS_CLASSIFICATION
 from lexgraph.persistence.database import Database
 from lexgraph.verification.citations import DecisionRecord
 
@@ -19,8 +21,8 @@ class SnapshotDecisionLookup:
                     " v.title FROM document_versions v"
                     " JOIN snapshot_versions s ON s.version_id = v.version_id"
                     " WHERE s.snapshot_id = %s AND v.docket_numbers && %s::text[]"
-                    " ORDER BY v.version_id",
-                    (self._snapshot_id, list(dockets)),
+                    " AND v.classification = %s ORDER BY v.version_id",
+                    (self._snapshot_id, list(dockets), int(SHARED_CORPUS_CLASSIFICATION)),
                 )
             ).fetchall()
         result: dict[str, list[DecisionRecord]] = {}

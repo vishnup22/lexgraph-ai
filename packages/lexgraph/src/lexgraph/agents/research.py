@@ -100,11 +100,13 @@ class ResearchSteps:
     async def plan(self, ctx: StepContext) -> ResearchPlan:
         question = ResearchInput.model_validate(ctx.input).question
         prompt = self._gateway.prompts.render("research_planner", {"question": question})
+        await ctx.checkpoint()
         return await self._gateway.generate(prompt, ResearchPlan, ctx.budget)
 
     async def retrieve(self, ctx: StepContext) -> Retrieved:
         request = ResearchInput.model_validate(ctx.input)
         queries = [request.question, *ctx.output("plan", ResearchPlan).queries]
+        await ctx.checkpoint()
         passages, trace = await self._s.retrieval.retrieve(
             queries, ctx.snapshot_id, request.filters
         )
@@ -113,6 +115,7 @@ class ResearchSteps:
     async def synthesize(self, ctx: StepContext) -> Synthesis:
         question = ResearchInput.model_validate(ctx.input).question
         retrieved = ctx.output("retrieve", Retrieved).paragraph_ids
+        await ctx.checkpoint()
         evidence = await load_evidence(self._s.corpus, retrieved)
         omitted = list(evidence.omitted)
         if not evidence.passages:
@@ -122,6 +125,7 @@ class ResearchSteps:
             "synthesizer", {"question": question, "evidence": evidence.block()}
         )
         ctx.record(evidence.package(prompt, {"question": question}))
+        await ctx.checkpoint()
         findings = await self._gateway.generate(prompt, DraftFindings, ctx.budget)
         return Synthesis(
             findings=findings, evidence_ids=sorted(evidence.scope), omitted_evidence=omitted
@@ -129,6 +133,7 @@ class ResearchSteps:
 
     async def verify(self, ctx: StepContext) -> Verification:
         synthesis = ctx.output("synthesize", Synthesis)
+        await ctx.checkpoint()
         evidence = await load_evidence(self._s.corpus, synthesis.evidence_ids)
         verifier = AssertionVerifier(
             self._gateway, SnapshotDecisionLookup(self._s.database, ctx.snapshot_id)
@@ -151,12 +156,14 @@ class ResearchSteps:
                 skipped_reason="no supported assertions to challenge",
             )
         retrieved = ctx.output("retrieve", Retrieved).paragraph_ids
+        await ctx.checkpoint()
         evidence = await load_evidence(self._s.corpus, retrieved)
         position = "\n".join(f"- {text}" for text in accepted)
         prompt = self._gateway.prompts.render(
             "opposing_counsel", {"position": position, "evidence": evidence.block()}
         )
         ctx.record(evidence.package(prompt, {"position": position}))
+        await ctx.checkpoint()
         analysis = await self._gateway.generate(prompt, OpposingAnalysis, ctx.budget)
         checked = []
         for counter in analysis.counterarguments:
@@ -167,7 +174,8 @@ class ResearchSteps:
                     argument=counter.argument,
                     kind=counter.kind.value,
                     support=results,
-                    supported=any(r.passed for r in results),
+                    # Every quotation must verify: genuine text never offsets a fabrication.
+                    supported=bool(results) and all(r.passed for r in results),
                 )
             )
         return Challenge(

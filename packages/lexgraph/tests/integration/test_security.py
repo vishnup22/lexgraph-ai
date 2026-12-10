@@ -107,3 +107,58 @@ async def test_audit_log_is_append_only(repo: SecurityRepository, database: Data
         with pytest.raises(psycopg.errors.IntegrityConstraintViolation):
             async with database.transaction() as conn:
                 await conn.execute(statement)
+
+
+async def _audit_rows(database: Database, action: str) -> list[dict[str, object]]:
+    async with database.transaction() as conn:
+        rows = await (
+            await conn.execute(
+                "SELECT tenant_id, actor_id, target, detail FROM audit_log WHERE action = %s"
+                " ORDER BY audit_id",
+                (action,),
+            )
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+async def test_actorless_events_are_visible_to_their_tenant(
+    repo: SecurityRepository, database: Database
+) -> None:
+    """LEX-001 F15: failed logins and bootstrap actions used to be logged with no tenant, so
+    the tenant's audit view (filtered by tenant) never showed them."""
+    with pytest.raises(AuthenticationError):
+        await repo.login("atty@b.example", "wrong password!!")
+    (failed,) = await _audit_rows(database, "session.login_failed")
+    assert failed["tenant_id"] == "firm-b"
+    assert failed["actor_id"] is None  # the attempt is not attributed to the account owner
+    created = await _audit_rows(database, "user.create")
+    assert [r["tenant_id"] for r in created] == ["firm-a", "firm-a", "firm-a", "firm-b"]
+    tenants = await _audit_rows(database, "tenant.create")
+    assert [r["tenant_id"] for r in tenants] == ["firm-a", "firm-b"]
+
+
+async def test_denials_are_recorded_and_run_rights_rechecked(
+    repo: SecurityRepository, database: Database
+) -> None:
+    attorney = await login(repo, "atty@a.example")
+    viewer_id = await repo.create_user(None, new_user("firm-a", "view@a.example", Role.VIEWER))
+    matter = await repo.create_matter(attorney, "Synthetic matter")
+    await repo.add_member(attorney, matter, viewer_id)
+    assert await repo.may_run(attorney.user_id, "firm-a", matter)
+    assert not await repo.may_run(attorney.user_id, "firm-b", matter)  # wrong tenant
+    assert not await repo.may_run(viewer_id, "firm-a", matter)  # role cannot run workflows
+    assert not await repo.may_run(uuid.uuid4(), "firm-a", matter)  # unknown user
+    async with database.transaction() as conn:
+        await conn.execute(
+            "UPDATE users SET is_active = false WHERE user_id = %s", (attorney.user_id,)
+        )
+    assert not await repo.may_run(attorney.user_id, "firm-a", matter)  # deactivated
+
+    await repo.record_denial(("firm-a", attorney.user_id), "GET /api/x", "AuthorizationError: no")
+    (denied,) = await _audit_rows(database, "security.denied")
+    assert denied == {
+        "tenant_id": "firm-a",
+        "actor_id": attorney.user_id,
+        "target": "GET /api/x",
+        "detail": {"reason": "AuthorizationError: no"},
+    }

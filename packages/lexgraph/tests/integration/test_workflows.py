@@ -4,19 +4,20 @@ Steps here are deterministic test steps; no model is called."""
 
 import asyncio
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, replace
 from datetime import UTC, datetime, timedelta
 
 import psycopg
 import pytest
-from pydantic import BaseModel, SecretStr
+from pydantic import BaseModel, SecretStr, ValidationError
 
 from lexgraph.common.errors import (
     ApprovalError,
     AuthorizationError,
     BudgetExceededError,
     InvalidTransitionError,
+    PolicyViolationError,
 )
 from lexgraph.documents.builder import SourceDocument
 from lexgraph.gateway.gateway import ModelCallRecord
@@ -29,6 +30,8 @@ from lexgraph.security.store import NewUser, SecurityRepository
 from lexgraph.workflows.approvals import ApprovalService
 from lexgraph.workflows.engine import WorkflowEngine
 from lexgraph.workflows.model import (
+    MAX_RUN_CALLS,
+    BudgetLimits,
     ContextPackage,
     GateStatus,
     RunRequest,
@@ -55,6 +58,10 @@ class Count(BaseModel):
 class Behaviour:
     failures_left: int = 0
     exhaust_budget: bool = False
+    # Called inside the second step (e.g. to revoke the creator's access mid-step), then the
+    # step reaches a retrieval/model boundary (``checkpoint``) unless ``checkpoint`` is False.
+    during_second: Callable[[], Awaitable[None]] | None = None
+    checkpoint: bool = True
 
 
 def definition(behaviour: Behaviour) -> WorkflowDefinition:
@@ -80,6 +87,10 @@ def definition(behaviour: Behaviour) -> WorkflowDefinition:
         return Count(n=len(ctx.input["topic"]))
 
     async def second(ctx: StepContext) -> Count:
+        if behaviour.during_second is not None:
+            await behaviour.during_second()
+            if behaviour.checkpoint:
+                await ctx.checkpoint()
         if behaviour.exhaust_budget:
             raise BudgetExceededError("model call budget exhausted")
         if behaviour.failures_left:
@@ -371,3 +382,87 @@ async def test_run_fails_when_its_definition_version_is_gone(world: World) -> No
 async def test_definition_requires_unique_non_empty_steps() -> None:
     with pytest.raises(ValueError, match="non-empty"):
         replace(definition(Behaviour()), steps=())
+
+
+async def _run_state(world: World, run_id: uuid.UUID) -> tuple[dict[str, object], int]:
+    async with world.db.transaction() as conn:
+        run = await (
+            await conn.execute(
+                "SELECT status, error, step_attempts FROM workflow_runs WHERE run_id = %s",
+                (run_id,),
+            )
+        ).fetchone()
+        denials = await (
+            await conn.execute(
+                "SELECT count(*) AS n FROM audit_log WHERE action = 'security.denied'"
+                " AND target = %s",
+                (f"workflow_run:{run_id}",),
+            )
+        ).fetchone()
+    assert run is not None
+    assert denials is not None
+    return dict(run), int(denials["n"])
+
+
+@pytest.mark.parametrize("checkpoint", [True, False])
+async def test_revocation_during_a_step_stops_the_run(world: World, checkpoint: bool) -> None:
+    """LEX-001 second pass: access revoked while a step runs stops the run at the step's
+    next retrieval/model boundary (checkpoint) or, at the latest, before its output is
+    stored. The run fails without retry and the refusal is audited."""
+
+    async def revoke() -> None:
+        async with world.db.transaction() as conn:
+            await conn.execute(
+                "DELETE FROM matter_members WHERE matter_id = %s AND user_id = %s",
+                (world.matter, world.paralegal.user_id),
+            )
+
+    world.behaviour.during_second = revoke
+    world.behaviour.checkpoint = checkpoint
+    run_id = await world.start()
+    assert await world.engine.run_next() == run_id
+    run, denials = await _run_state(world, run_id)
+    assert run == {
+        "status": "failed",
+        "error": "run creator is no longer authorized for this matter",
+        "step_attempts": 0,  # not a retryable step failure
+    }
+    assert denials == 1
+    assert list(await WorkflowStore(world.db).outputs(run_id)) == ["first"]
+    assert await world.engine.run_next() is None
+
+
+async def test_deployment_budget_ceiling(world: World) -> None:
+    """LEX-001 second pass: a request cannot exceed the deployment's ceiling (refused, never
+    clamped); an unspecified budget is the default capped at the ceiling."""
+    ceiling = BudgetLimits(max_calls=5, max_input_tokens=1000, max_output_tokens=100)
+    engine = WorkflowEngine(
+        WorkflowStore(world.db),
+        SecurityRepository(world.db),
+        {"demo": definition(world.behaviour)},
+        worker_id="w-ceiling",
+        ceiling=ceiling,
+    )
+    request = RunRequest(
+        matter_id=world.matter,
+        workflow_type="demo",
+        payload={"topic": "abcd"},
+        snapshot_id=world.snapshot_id,
+    )
+    for over in ({"max_calls": 6}, {"max_input_tokens": 1001}, {"max_output_tokens": 101}):
+        too_much = request.model_copy(update={"limits": ceiling.model_copy(update=over)})
+        with pytest.raises(PolicyViolationError, match="exceeds the deployment limit"):
+            await engine.start(world.paralegal, too_much)
+    default_run = await engine.start(world.paralegal, request)
+    within = request.model_copy(
+        update={"limits": BudgetLimits(max_calls=4, max_input_tokens=9, max_output_tokens=9)}
+    )
+    explicit_run = await engine.start(world.paralegal, within)
+    budgets = {
+        run_id: (await engine.get_run(world.paralegal, run_id)).budget
+        for run_id in (default_run, explicit_run)
+    }
+    assert {k: budgets[default_run][k] for k in BudgetLimits.model_fields} == ceiling.model_dump()
+    assert budgets[explicit_run]["max_calls"] == 4
+    with pytest.raises(ValidationError):
+        BudgetLimits(max_calls=MAX_RUN_CALLS + 1)  # the hard ceiling still applies

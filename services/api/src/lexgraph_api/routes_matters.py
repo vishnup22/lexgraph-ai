@@ -6,7 +6,7 @@ from datetime import datetime
 from typing import Annotated, Any
 
 from fastapi import APIRouter, HTTPException, Query, status
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from lexgraph.security.model import Permission
 from lexgraph.workflows.model import BudgetLimits, GateStatus, RunRequest, RunStatus
@@ -58,7 +58,7 @@ class StartRun(BaseModel):
 
     workflow_type: str
     payload: dict[str, Any]
-    limits: BudgetLimits = BudgetLimits()
+    limits: BudgetLimits | None = None  # None: default budget within the deployment ceiling
 
 
 class RunView(BaseModel):
@@ -129,7 +129,12 @@ async def start_run(
         snapshot_id=snapshot.snapshot_id,
         limits=body.limits,
     )
-    return {"run_id": await services.engine.start(actor, request)}
+    try:
+        run_id = await services.engine.start(actor, request)
+    except ValidationError as error:  # the workflow's own input model rejected the payload
+        detail = error.errors(include_url=False, include_context=False, include_input=False)
+        raise HTTPException(status.HTTP_422_UNPROCESSABLE_CONTENT, detail) from error
+    return {"run_id": run_id}
 
 
 @router.get("/matters/{matter_id}/runs")

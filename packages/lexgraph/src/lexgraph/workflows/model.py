@@ -41,12 +41,26 @@ class GateStatus(StrEnum):
     INVALIDATED = "invalidated"
 
 
+# Hard ceilings on what any run may request; a request above them is rejected, not clamped.
+MAX_RUN_CALLS = 1000
+MAX_RUN_INPUT_TOKENS = 2_000_000
+MAX_RUN_OUTPUT_TOKENS = 400_000
+
+
 class BudgetLimits(BaseModel):
     model_config = ConfigDict(frozen=True, extra="forbid")
 
-    max_calls: int = Field(default=60, ge=1, le=1000)
-    max_input_tokens: int = Field(default=1_500_000, ge=1)
-    max_output_tokens: int = Field(default=200_000, ge=1)
+    max_calls: int = Field(default=60, ge=1, le=MAX_RUN_CALLS)
+    max_input_tokens: int = Field(default=1_500_000, ge=1, le=MAX_RUN_INPUT_TOKENS)
+    max_output_tokens: int = Field(default=200_000, ge=1, le=MAX_RUN_OUTPUT_TOKENS)
+
+
+# The absolute ceiling: no deployment configuration or request can exceed it.
+HARD_CEILING = BudgetLimits(
+    max_calls=MAX_RUN_CALLS,
+    max_input_tokens=MAX_RUN_INPUT_TOKENS,
+    max_output_tokens=MAX_RUN_OUTPUT_TOKENS,
+)
 
 
 class RunRequest(BaseModel):
@@ -56,7 +70,7 @@ class RunRequest(BaseModel):
     workflow_type: str = Field(min_length=1, max_length=100)
     payload: dict[str, Any]
     snapshot_id: int
-    limits: BudgetLimits = BudgetLimits()
+    limits: BudgetLimits | None = None  # None: the default budget, within the ceiling
 
 
 class ContextPackage(BaseModel):
@@ -82,7 +96,14 @@ class StepContext:
     input: dict[str, Any]
     outputs: dict[str, Any]
     budget: Budget
+    # Re-checks that the run's creator may still run workflows on the matter; raises
+    # AuthorizationError if not. Steps call ``checkpoint`` before every retrieval, evidence
+    # load and model call, so revocation stops a run at the next such boundary.
+    authorize: Callable[[], Awaitable[None]]
     packages: list[ContextPackage] = field(default_factory=list)
+
+    async def checkpoint(self) -> None:
+        await self.authorize()
 
     def output[T: BaseModel](self, step_name: str, model: type[T]) -> T:
         """A completed earlier step's output, re-validated against its model."""
@@ -119,6 +140,9 @@ class WorkflowDefinition:
     version: int
     input_model: type[BaseModel]
     steps: Sequence[StepSpec]
+    # Checks validated input before the run, and so its input, is persisted (e.g. the data
+    # classification of an upload). Raises to refuse the run.
+    admit: Callable[[BaseModel], None] | None = None
 
     def __post_init__(self) -> None:
         names = [s.name for s in self.steps]

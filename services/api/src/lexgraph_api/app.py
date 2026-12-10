@@ -1,7 +1,9 @@
 """FastAPI application factory.
 
 Every endpoint except liveness/readiness and login requires an authenticated session;
-authorization (role, tenant, matter membership) is enforced by the core services.
+authorization (role, tenant, matter membership) is enforced by the core services. Every
+request refused for authorization or data-classification policy is written to the tenant's
+audit log as ``security.denied``.
 """
 
 import asyncio
@@ -23,6 +25,7 @@ from lexgraph.common.errors import (
     LexGraphError,
     PolicyViolationError,
 )
+from lexgraph.security.model import Actor
 from lexgraph_api import routes_auth, routes_corpus, routes_matters
 from lexgraph_api.container import Container, build_container, run_worker
 from lexgraph_api.observability import CorrelationIdMiddleware, configure_logging
@@ -55,6 +58,17 @@ def _status_for(error: LexGraphError) -> int:
     if isinstance(error, BudgetExceededError):
         return 429
     return _INTERNAL
+
+
+async def _audit_denial(request: Request, error: LexGraphError) -> None:
+    actor = getattr(request.state, "actor", None)
+    if isinstance(actor, Actor):
+        container: Container = request.app.state.container
+        await container.security.record_denial(
+            (actor.tenant_id, actor.user_id),
+            f"{request.method} {request.url.path}",
+            f"{type(error).__name__}: {error}",
+        )
 
 
 async def _readiness(
@@ -105,7 +119,9 @@ def create_app(
         app.include_router(module.router)
 
     @app.exception_handler(LexGraphError)
-    async def lexgraph_error(_request: Request, error: LexGraphError) -> JSONResponse:
+    async def lexgraph_error(request: Request, error: LexGraphError) -> JSONResponse:
+        if isinstance(error, AuthorizationError | PolicyViolationError):
+            await _audit_denial(request, error)
         code = _status_for(error)
         if code == _INTERNAL:
             _logger.error("unhandled domain error: %s", type(error).__name__)

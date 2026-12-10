@@ -15,7 +15,7 @@ from urllib.parse import quote
 
 import pytest
 from fastapi.testclient import TestClient
-from pydantic import SecretStr
+from pydantic import SecretStr, ValidationError
 
 from lexgraph.common.hashing import sha256_text
 from lexgraph.documents.builder import SourceDocument
@@ -25,8 +25,11 @@ from lexgraph.gateway.config import ModelRoute
 from lexgraph.ingestion.pipeline import AcceptedDocument, normalize_source
 from lexgraph.security.model import Role
 from lexgraph.security.store import NewUser
+from lexgraph.workflows.model import MAX_RUN_INPUT_TOKENS, BudgetLimits
+from lexgraph_api import routes_auth
 from lexgraph_api.app import create_app
 from lexgraph_api.container import Container, build_container
+from lexgraph_api.deps import RateLimiter
 from lexgraph_api.settings import Environment, Settings
 
 FIXTURES = Path(__file__).resolve().parents[3] / "datasets" / "fixtures" / "synthetic"
@@ -106,6 +109,15 @@ async def _seed(container: Container) -> None:
         versions.append(outcome.version.version_id)
     snapshot = await container.snapshots.create("api-test", versions)
     await container.snapshots.activate(snapshot.snapshot_id)
+
+
+@pytest.fixture(autouse=True)
+def fresh_login_limiter(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The login limiter is process-wide; each test gets its own (same limits) so that the
+    number of logins in one test cannot make another fail with 429."""
+    monkeypatch.setattr(
+        routes_auth, "_login_limiter", RateLimiter(capacity=10, per_second=10 / 300)
+    )
 
 
 @pytest.fixture
@@ -211,6 +223,51 @@ def test_research_run_through_gate(client: TestClient) -> None:
     assert client.get(f"/api/matters/{matter}/runs").status_code == 404
 
 
+def test_upload_classification_budget_ceiling_and_denial_audit(client: TestClient) -> None:
+    """LEX-001 F6, F14 and F15 at the HTTP boundary."""
+    login(client, "atty@a.example")
+    matter = client.post("/api/matters", json={"name": "Synthetic"}, headers=CSRF).json()[
+        "matter_id"
+    ]
+    brief = {"title": "Synthetic brief", "text": "Synthetic brief text. " * 12}
+
+    def start(payload: dict[str, Any], **extra: Any) -> Any:
+        body = {"workflow_type": "brief_verification", "payload": payload, **extra}
+        return client.post(f"/api/matters/{matter}/runs", headers=CSRF, json=body)
+
+    unlabelled = start(brief)
+    assert unlabelled.status_code == 422, unlabelled.text  # F6: no default classification
+    assert "classification" in unlabelled.text
+    refused = start({**brief, "classification": 2})
+    assert refused.status_code == 422
+    assert "CONFIDENTIAL exceeds admitted PUBLIC" in refused.json()["detail"]
+    unbounded = start({**brief, "classification": 0}, limits={"max_input_tokens": 10**9})
+    assert unbounded.status_code == 422  # F14: rejected, not clamped
+    # Second pass: within the hard ceiling but above this deployment's (default 60 calls).
+    over_deployment = start({**brief, "classification": 0}, limits={"max_calls": 61})
+    assert over_deployment.status_code == 422
+    assert "exceeds the deployment limit" in over_deployment.json()["detail"]
+    assert client.get(f"/api/matters/{matter}/runs").json() == []  # nothing persisted
+    missing = "00000000-0000-0000-0000-000000000000"
+    assert client.get(f"/api/matters/{missing}/runs").status_code == 404
+    client.post("/api/auth/logout", headers=CSRF)
+    wrong = {"email": "atty@a.example", "password": "wrong password!!"}
+    assert client.post("/api/auth/login", json=wrong, headers=CSRF).status_code == 401
+
+    login(client, "admin@a.example")
+    entries = client.get("/api/admin/audit").json()
+    denied = [e for e in entries if e["action"] == "security.denied"]
+    reasons = [e["detail"]["reason"] for e in denied]
+    assert any(r.startswith("PolicyViolationError: model_inference denied") for r in reasons)
+    assert any(r == "AuthorizationError: matter not found" for r in reasons)
+    assert any("exceeds the deployment limit" in r for r in reasons)
+    assert all(e["actor_id"] and e["correlation_id"] for e in denied)
+    assert f"GET /api/matters/{missing}/runs" in [e["target"] for e in denied]
+    assert "session.login_failed" in [e["action"] for e in entries]
+    login(client, "atty@b.example")  # another tenant's auditors never see these records
+    assert client.get("/api/admin/audit").status_code == 403
+
+
 def test_reader_evidence_search_and_admin(client: TestClient) -> None:
     login(client, "admin@a.example")
     hits = client.get("/api/search", params={"q": "organizational conflict of interest"}).json()
@@ -307,3 +364,12 @@ def test_workflow_routes_without_model_gateway(database_url: str) -> None:
         )
         assert started.status_code == 503
         assert bare.post(f"/api/runs/{matter}/cancel", headers=CSRF).status_code == 503
+
+
+def test_deployment_budget_ceiling_is_bounded_by_the_hard_ceiling() -> None:
+    """LEX-001 second pass: operators set the ceiling; it cannot exceed the hard ceiling."""
+    settings = Settings.from_env({"LEXGRAPH_MAX_RUN_CALLS": "100"})
+    assert settings.run_budget_ceiling.max_calls == 100
+    assert Settings().run_budget_ceiling == BudgetLimits()  # default: the default budget
+    with pytest.raises(ValidationError):
+        Settings.from_env({"LEXGRAPH_MAX_RUN_INPUT_TOKENS": str(MAX_RUN_INPUT_TOKENS + 1)})

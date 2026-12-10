@@ -1,7 +1,9 @@
 """Corpus reading endpoints: legal reader, evidence resolution, search, ontology explorer.
 
-The corpus is shared public material; reading it requires an authenticated user with the
-VIEW_MATTER permission. Original text is returned exactly as stored.
+The corpus is shared by every tenant and holds PUBLIC material only (enforced by the corpus
+repository, retrieval and the graph neighbor view, which never return anything else);
+reading it requires an authenticated user with the VIEW_MATTER permission. Original text is
+returned exactly as stored.
 """
 
 from datetime import date, datetime
@@ -16,6 +18,7 @@ from lexgraph.evidence.registry import EvidenceRegistry
 from lexgraph.ingestion.citations import extract_version_citations
 from lexgraph.ontology.schema import RelationType
 from lexgraph.ontology.store import Direction
+from lexgraph.retrieval.expansion import shared_neighbors
 from lexgraph.retrieval.types import MetadataFilter, RetrievalTrace
 from lexgraph.security.model import Permission
 from lexgraph_api.deps import ActorDep, ContainerDep
@@ -205,7 +208,7 @@ async def neighbors(
     actor.require(Permission.VIEW_MATTER)
     if services.graph is None:
         raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, "graph store not configured")
-    found = await services.graph.neighbors(key, direction, limit=200)
+    found = await shared_neighbors(services.graph, services.corpus, key, direction, limit=200)
     return [
         NeighborView(
             key=n.node.key,

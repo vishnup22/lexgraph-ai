@@ -4,5 +4,5 @@
 {"type": "citation", "case_id": "cit-3", "split": "dev", "text": "No authority is cited in this sentence at all.", "gold": []}
 {"type": "quote", "case_id": "q-1", "split": "dev", "quote": "the evaluation must be documented", "source": "The record shows that the evaluation must be documented in sufficient detail.", "verified": true}
 {"type": "quote", "case_id": "q-2", "split": "dev", "quote": "the evaluation need not be documented", "source": "The record shows that the evaluation must be documented in sufficient detail.", "verified": false}
-{"type": "quote", "case_id": "q-3", "split": "dev", "quote": "the evaluation . . . documented", "source": "The record shows that the evaluation must be documented in sufficient detail.", "verified": true}
+{"type": "quote", "case_id": "q-3", "split": "dev", "quote": "the evaluation . . . documented", "source": "The record shows that the evaluation must be documented in sufficient detail.", "verified": false}
 {"type": "quote", "case_id": "q-4", "split": "test", "quote": "agencies have broad discretion", "source": "Agencies have broad discretion in evaluating proposals.", "verified": true}
