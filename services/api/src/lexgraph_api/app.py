@@ -1,0 +1,128 @@
+"""FastAPI application factory.
+
+Every endpoint except liveness/readiness and login requires an authenticated session;
+authorization (role, tenant, matter membership) is enforced by the core services.
+"""
+
+import asyncio
+import logging
+from collections.abc import AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
+from typing import Literal
+
+from fastapi import FastAPI, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel
+
+from lexgraph.common.errors import (
+    ApprovalError,
+    AuthenticationError,
+    AuthorizationError,
+    BudgetExceededError,
+    InvalidTransitionError,
+    LexGraphError,
+    PolicyViolationError,
+)
+from lexgraph_api import routes_auth, routes_corpus, routes_matters
+from lexgraph_api.container import Container, build_container, run_worker
+from lexgraph_api.observability import CorrelationIdMiddleware, configure_logging
+from lexgraph_api.settings import Environment, Settings
+
+_logger = logging.getLogger("lexgraph.api")
+_INTERNAL = 500
+ContainerFactory = Callable[[Settings], Awaitable[Container]]
+
+
+class HealthResponse(BaseModel):
+    status: Literal["ok"]
+
+
+class ReadinessResponse(BaseModel):
+    status: Literal["ready", "not_ready"]
+    environment: Environment
+    checks: dict[str, Literal["ok", "failed", "not_configured"]]
+
+
+def _status_for(error: LexGraphError) -> int:
+    if isinstance(error, AuthenticationError):
+        return 401
+    if isinstance(error, AuthorizationError):
+        return 404 if "not found" in str(error) else 403
+    if isinstance(error, InvalidTransitionError | ApprovalError):
+        return 409
+    if isinstance(error, PolicyViolationError | ValueError):
+        return 422
+    if isinstance(error, BudgetExceededError):
+        return 429
+    return _INTERNAL
+
+
+async def _readiness(
+    container: Container | None,
+) -> dict[str, Literal["ok", "failed", "not_configured"]]:
+    if container is None:
+        return {"database": "failed"}
+    checks: dict[str, Literal["ok", "failed", "not_configured"]] = {}
+    try:
+        checks["database"] = "ok" if await container.database.ping() else "failed"
+    except Exception:  # readiness reports failure; details are logged, not returned
+        _logger.exception("database readiness check failed")
+        checks["database"] = "failed"
+    checks["model_gateway"] = "ok" if container.engine else "not_configured"
+    checks["graph"] = "ok" if container.graph else "not_configured"
+    checks["dense_retrieval"] = "ok" if container.settings.dense_enabled else "not_configured"
+    return checks
+
+
+def create_app(
+    settings: Settings | None = None, container_factory: ContainerFactory = build_container
+) -> FastAPI:
+    config = settings or Settings.from_env()
+    configure_logging(config.log_level)
+    is_production = config.environment is Environment.PRODUCTION
+
+    @asynccontextmanager
+    async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+        container = await container_factory(config)
+        if config.run_worker and container.engine is not None:
+            container.worker = asyncio.create_task(run_worker(container.engine))
+        app.state.container = container
+        try:
+            yield
+        finally:
+            await container.close()
+
+    app = FastAPI(
+        title="LexGraph AI API",
+        version="0.1.0",
+        lifespan=lifespan,
+        docs_url=None if is_production else "/docs",
+        redoc_url=None,
+        openapi_url=None if is_production else "/openapi.json",
+    )
+    app.add_middleware(CorrelationIdMiddleware)
+    for module in (routes_auth, routes_matters, routes_corpus):
+        app.include_router(module.router)
+
+    @app.exception_handler(LexGraphError)
+    async def lexgraph_error(_request: Request, error: LexGraphError) -> JSONResponse:
+        code = _status_for(error)
+        if code == _INTERNAL:
+            _logger.error("unhandled domain error: %s", type(error).__name__)
+            return JSONResponse({"detail": "internal error"}, status_code=_INTERNAL)
+        return JSONResponse({"detail": str(error)}, status_code=code)
+
+    @app.get("/healthz", tags=["operations"])
+    async def healthz() -> HealthResponse:
+        return HealthResponse(status="ok")
+
+    @app.get("/readyz", tags=["operations"])
+    async def readyz(request: Request) -> JSONResponse:
+        checks = await _readiness(getattr(request.app.state, "container", None))
+        ready = checks.get("database") == "ok"
+        body = ReadinessResponse(
+            status="ready" if ready else "not_ready", environment=config.environment, checks=checks
+        )
+        return JSONResponse(body.model_dump(mode="json"), status_code=200 if ready else 503)
+
+    return app

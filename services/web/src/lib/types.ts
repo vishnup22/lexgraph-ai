@@ -1,0 +1,183 @@
+// Contracts mirrored from the API (services/api). Keep in sync with the Pydantic models.
+
+export type Role = "admin" | "attorney" | "paralegal" | "viewer";
+
+export interface Actor {
+  user_id: string;
+  tenant_id: string;
+  role: Role;
+  email: string;
+  permissions: string[];
+}
+
+export interface Matter {
+  matter_id: string;
+  name: string;
+  created_at: string;
+}
+
+export type RunStatus =
+  "pending" | "running" | "awaiting_approval" | "completed" | "rejected" | "failed" | "cancelled";
+
+export interface Run {
+  run_id: string;
+  matter_id: string;
+  workflow_type: string;
+  status: RunStatus;
+  snapshot_id: number;
+  next_step: number;
+  error: string | null;
+  budget: Record<string, number>;
+  created_at: string;
+}
+
+export interface Step {
+  step_index: number;
+  step_name: string;
+  output: Record<string, unknown>;
+  output_sha256: string;
+  completed_at: string;
+}
+
+export type GateStatus = "pending" | "approved" | "rejected" | "invalidated";
+
+export interface Gate {
+  gate_id: string;
+  step_index: number;
+  gate_type: string;
+  subject_sha256: string;
+  status: GateStatus;
+  decided_by: string | null;
+  decided_at: string | null;
+  rationale: string | null;
+  created_at: string;
+}
+
+export interface RunDetail {
+  run: Run;
+  steps: Step[];
+  gates: Gate[];
+}
+
+export type AssertionStatus =
+  "supported" | "partially_supported" | "unsupported" | "contradicted" | "unverified";
+
+export interface QuoteResult {
+  evidence_id: string;
+  quote: string;
+  passed: boolean;
+  match: string;
+  reason: string | null;
+}
+
+export interface CitationResult {
+  raw: string;
+  kind: string;
+  status: string;
+  issues: string[];
+}
+
+export interface VerifiedAssertion {
+  text: string;
+  kind: string;
+  status: AssertionStatus;
+  support: QuoteResult[];
+  verifier_verdict: string | null;
+  verifier_quotes: QuoteResult[];
+  verifier_rationale: string | null;
+  citations: CitationResult[];
+  issues: string[];
+  human_validated: boolean;
+}
+
+export interface Counterargument {
+  argument: string;
+  kind: string;
+  support: QuoteResult[];
+  supported: boolean;
+}
+
+/** The gated report step output (research or brief workflow). */
+export interface Report {
+  question?: string;
+  title?: string;
+  snapshot_id: number;
+  coverage_note: string;
+  status_counts: Record<string, number>;
+  assertions: VerifiedAssertion[];
+  unanswered?: string[];
+  counterarguments?: Counterargument[];
+  unsupported_concerns?: string[];
+  retrieval_failures?: Record<string, string>;
+  omitted_evidence?: string[];
+  disclaimer: string;
+}
+
+export interface CitationView {
+  kind: string;
+  key: string | null;
+  raw: string;
+  start: number;
+  end: number;
+  warnings: string[];
+}
+
+export interface Paragraph {
+  paragraph_id: string;
+  ordinal: number;
+  kind: string;
+  text: string;
+  footnote_number: number | null;
+  citations: CitationView[];
+}
+
+export interface DocumentView {
+  document_id: string;
+  version_id: string;
+  title: string;
+  tribunal: string;
+  document_type: string;
+  decision_date: string | null;
+  docket_numbers: string[];
+  source_system: string;
+  source_url: string | null;
+  acquired_at: string;
+  license: string;
+  is_synthetic: boolean;
+  paragraphs: Paragraph[];
+}
+
+export interface SearchHit {
+  paragraph_id: string;
+  version_id: string;
+  document_id: string;
+  title: string;
+  decision_date: string | null;
+  text: string;
+  fused_score: number;
+  methods: Record<string, number>;
+}
+
+export interface SearchResult {
+  snapshot_id: number;
+  hits: SearchHit[];
+  trace: {
+    query: string;
+    methods_requested: string[];
+    hits_per_method: Record<string, number>;
+    failures: Record<string, string>; // non-empty = degraded retrieval
+    stale_hits_dropped: number;
+  };
+}
+
+export interface Neighbor {
+  key: string;
+  type: string;
+  label: string;
+  relation: string;
+  direction: "in" | "out";
+  method: string;
+  review_status: string;
+  evidence_ids: string[];
+  party: string | null;
+}

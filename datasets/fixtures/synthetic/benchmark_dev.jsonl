@@ -1,0 +1,8 @@
+{"type": "header", "name": "lexgraph-synthetic-dev", "version": "1", "is_synthetic": true, "labelled_by": "developer (hand-written; not an expert legal annotation)", "description": "SYNTHETIC development benchmark for harness tests only. Not an accuracy benchmark."}
+{"type": "citation", "case_id": "cit-1", "split": "dev", "text": "The agency relied on FAR 15.305(a) and 31 U.S.C. § 3554(b)(1) when it acted.", "gold": [{"kind": "far", "key": "far:15.305(a)", "start": 21, "end": 34}, {"kind": "usc", "key": "usc:31/3554(b)(1)", "start": 39, "end": 61}]}
+{"type": "citation", "case_id": "cit-2", "split": "dev", "text": "Size rules appear at 13 C.F.R. § 121.103(h); see also FAR part 19.", "gold": [{"kind": "cfr", "key": "cfr:13/121.103(h)", "start": 21, "end": 43}, {"kind": "far", "key": "far:19", "start": 54, "end": 65}]}
+{"type": "citation", "case_id": "cit-3", "split": "dev", "text": "No authority is cited in this sentence at all.", "gold": []}
+{"type": "quote", "case_id": "q-1", "split": "dev", "quote": "the evaluation must be documented", "source": "The record shows that the evaluation must be documented in sufficient detail.", "verified": true}
+{"type": "quote", "case_id": "q-2", "split": "dev", "quote": "the evaluation need not be documented", "source": "The record shows that the evaluation must be documented in sufficient detail.", "verified": false}
+{"type": "quote", "case_id": "q-3", "split": "dev", "quote": "the evaluation . . . documented", "source": "The record shows that the evaluation must be documented in sufficient detail.", "verified": true}
+{"type": "quote", "case_id": "q-4", "split": "test", "quote": "agencies have broad discretion", "source": "Agencies have broad discretion in evaluating proposals.", "verified": true}

@@ -1,0 +1,11 @@
+{
+  "routes": {
+    "research_planner": {"base_url": "https://models.example.invalid/v1", "model_id": "model-a", "api_key_env": "LEXGRAPH_MODEL_API_KEY"},
+    "synthesizer": {"base_url": "https://models.example.invalid/v1", "model_id": "model-a", "api_key_env": "LEXGRAPH_MODEL_API_KEY"},
+    "assertion_extractor": {"base_url": "https://models.example.invalid/v1", "model_id": "model-a", "api_key_env": "LEXGRAPH_MODEL_API_KEY"},
+    "evidence_verifier": {"base_url": "https://models.example.invalid/v1", "model_id": "model-b", "api_key_env": "LEXGRAPH_MODEL_API_KEY"},
+    "opposing_counsel": {"base_url": "https://models.example.invalid/v1", "model_id": "model-a", "api_key_env": "LEXGRAPH_MODEL_API_KEY"},
+    "ontology_extractor": {"base_url": "https://models.example.invalid/v1", "model_id": "model-a", "api_key_env": "LEXGRAPH_MODEL_API_KEY"}
+  },
+  "invalid_output_retries": 1
+}

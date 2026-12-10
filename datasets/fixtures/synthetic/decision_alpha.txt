@@ -1,0 +1,40 @@
+SYNTHETIC TEST DOCUMENT — NOT A REAL GAO DECISION
+
+Decision
+
+Matter of: Example Systems Integration, LLC
+
+File: B‐900001.2
+
+Date: March 3, 2026
+
+DIGEST
+
+Protest challenging the agency’s evaluation of the awardee’s technical proposal is sustained where the record does not document the basis for the agency’s conclusions.
+
+DECISION
+
+Example Systems Integration, LLC, of Springfield, protests the award of a contract to Sample Federal Services, Inc., under request for proposals No. EX‐0001, issued by the Department of Examples.[1] The protester argues that the evaluation was unreasonable.
+
+We sustain the protest.
+
+Background
+
+The solicitation provided for award on a best‐value tradeoff basis under FAR part 15. AR, Tab 2, RFP at 14. The agency rated the awardee’s proposal as outstanding. COS at 3. Id. at 4.
+
+Discussion
+
+In reviewing protests of an agency’s evaluation, our Office does not reevaluate proposals; rather, we review the record to determine whether the evaluation was reasonable and consistent with the solicitation and applicable procurement statutes and regulations. Alpha Analytics, Inc., B‐900010, B‐900010.2, Jan. 5, 2025, 2025 CPD ¶ 12 at 4. An agency must adequately document its evaluation. Id. at 5; see also FAR 15.305(a); 48 C.F.R. § 15.308; 31 U.S.C. § 3554(b)(1).
+
+The Court of Federal Claims has applied a similar standard. Example Corp. v. United States, 123 Fed. Cl. 456, 460 (2015), aff’d, 789 F.3d 1012 (Fed. Cir. 2016). As the agency itself acknowledged, “the record contains no contemporaneous explanation for the outstanding rating.” Supp. COS at 2.[2]
+
+Recommendation
+
+We recommend that the agency reevaluate proposals and make a new source selection decision, unless the agency’s reevaluation is otherwise unnecessary. The protest is sustained.
+
+Edda Example
+General Counsel
+
+[1] The solicitation was amended twice. AR, Tab 3, Amendment 2 at 1.
+
+[2] Id. The agency did not dispute this point in its supplemental report. See Beta Logistics, B‐900020, Feb. 2, 2024, 2023 CPD ¶ 7.

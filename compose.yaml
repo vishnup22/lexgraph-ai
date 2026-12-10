@@ -1,0 +1,75 @@
+# Local development and CI datastores. All ports bind to loopback only.
+# Credentials here are local-development defaults; real deployments read secrets from the
+# environment (see .env.example) and never use these values.
+name: lexgraph
+
+services:
+  postgres:
+    image: postgres:18.7-alpine
+    environment:
+      POSTGRES_USER: lexgraph
+      POSTGRES_PASSWORD: lexgraph-dev-only
+      POSTGRES_DB: lexgraph
+    ports: ["127.0.0.1:55432:5432"]
+    volumes: [postgres-data:/var/lib/postgresql]
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U lexgraph -d lexgraph"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+
+  neo4j:
+    image: neo4j:5.26.35-community
+    environment:
+      NEO4J_AUTH: neo4j/lexgraph-dev-only
+      NEO4J_server_memory_heap_max__size: 1G
+    ports: ["127.0.0.1:7687:7687", "127.0.0.1:7474:7474"]
+    volumes: [neo4j-data:/data]
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://localhost:7474 >/dev/null || exit 1"]
+      interval: 10s
+      timeout: 5s
+      retries: 30
+
+  qdrant:
+    image: qdrant/qdrant:v1.20.3
+    environment:
+      QDRANT__SERVICE__API_KEY: lexgraph-dev-only
+    ports: ["127.0.0.1:6333:6333"]
+    volumes: [qdrant-data:/qdrant/storage]
+
+  # Application services (profile "app"): `docker compose --profile app up --build`.
+  # Local evaluation only. They use the development credentials above and no model routes,
+  # so research runs answer 503 until LEXGRAPH_MODEL_ROUTES is configured.
+  api:
+    profiles: [app]
+    build: { context: ., dockerfile: services/api/Dockerfile }
+    environment: &app-env
+      LEXGRAPH_ENV: development
+      LEXGRAPH_SECURE_COOKIES: "false"
+      FORWARDED_ALLOW_IPS: "*"  # the API port is not published; only the web proxy reaches it
+      LEXGRAPH_DATABASE_URL: postgresql://lexgraph:lexgraph-dev-only@postgres:5432/lexgraph
+      LEXGRAPH_NEO4J_URI: bolt://neo4j:7687
+      LEXGRAPH_NEO4J_USER: neo4j
+      LEXGRAPH_NEO4J_PASSWORD: lexgraph-dev-only
+    depends_on:
+      postgres: { condition: service_healthy }
+      neo4j: { condition: service_healthy }
+
+  worker:
+    profiles: [app]
+    build: { context: ., dockerfile: services/api/Dockerfile }
+    command: ["lexgraph-admin", "worker"]
+    environment: *app-env
+    depends_on: [api]
+
+  web:
+    profiles: [app]
+    build: { context: services/web }
+    ports: ["127.0.0.1:8080:8080"]
+    depends_on: [api]
+
+volumes:
+  postgres-data:
+  neo4j-data:
+  qdrant-data:

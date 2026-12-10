@@ -1,0 +1,66 @@
+// Typed API client. Session auth uses an HttpOnly cookie; every request sends the CSRF
+// header (the server requires it on state-changing requests).
+import type { Actor, DocumentView, Matter, Neighbor, Run, RunDetail, SearchResult } from "./types";
+
+export class ApiError extends Error {
+  constructor(
+    readonly status: number,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+async function request<T>(method: string, path: string, body?: unknown): Promise<T> {
+  const response = await fetch(`/api${path}`, {
+    method,
+    credentials: "same-origin",
+    headers: {
+      "X-LexGraph-CSRF": "1",
+      ...(body === undefined ? {} : { "Content-Type": "application/json" }),
+    },
+    body: body === undefined ? undefined : JSON.stringify(body),
+  });
+  if (!response.ok) {
+    let detail = response.statusText;
+    try {
+      const parsed = (await response.json()) as { detail?: unknown };
+      if (typeof parsed.detail === "string") detail = parsed.detail;
+    } catch {
+      // Non-JSON error body: keep the status text.
+    }
+    throw new ApiError(response.status, detail);
+  }
+  return response.status === 204 ? (undefined as T) : ((await response.json()) as T);
+}
+
+const q = encodeURIComponent;
+
+export const api = {
+  login: (email: string, password: string) =>
+    request<Actor>("POST", "/auth/login", { email, password }),
+  logout: () => request<undefined>("POST", "/auth/logout"),
+  me: () => request<Actor>("GET", "/auth/me"),
+  matters: () => request<Matter[]>("GET", "/matters"),
+  createMatter: (name: string) => request<Matter>("POST", "/matters", { name }),
+  runs: (matterId: string) => request<Run[]>("GET", `/matters/${q(matterId)}/runs`),
+  startRun: (matterId: string, workflowType: string, payload: Record<string, unknown>) =>
+    request<Run>("POST", `/matters/${q(matterId)}/runs`, {
+      workflow_type: workflowType,
+      payload,
+    }),
+  run: (runId: string) => request<RunDetail>("GET", `/runs/${q(runId)}`),
+  cancel: (runId: string) => request<undefined>("POST", `/runs/${q(runId)}/cancel`),
+  rewind: (runId: string, stepIndex: number) =>
+    request<unknown>("POST", `/runs/${q(runId)}/rewind`, { step_index: stepIndex }),
+  decide: (gateId: string, approve: boolean, subjectSha256: string, rationale: string) =>
+    request<{ status: string }>("POST", `/gates/${q(gateId)}/decision`, {
+      approve,
+      subject_sha256: subjectSha256,
+      rationale,
+    }),
+  document: (versionId: string) => request<DocumentView>("GET", `/documents/${q(versionId)}`),
+  search: (text: string) => request<SearchResult>("GET", `/search?q=${q(text)}`),
+  neighbors: (key: string, direction: "in" | "out") =>
+    request<Neighbor[]>("GET", `/graph/neighbors?key=${q(key)}&direction=${direction}`),
+};

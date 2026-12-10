@@ -1,0 +1,208 @@
+// MOCKED API: every /api request is answered by page.route below. These tests check UI
+// behaviour (rendering, gating, links); they are not live end-to-end validation.
+import { expect, test, type Page, type Route } from "@playwright/test";
+
+const VERSION = "synthetic:b-900010@0123456789abcdef";
+const PARA = `${VERSION}#p2`;
+const ATTORNEY = {
+  user_id: "u1",
+  tenant_id: "firm-a",
+  role: "attorney",
+  email: "atty@a.example",
+  permissions: ["view_matter", "run_workflow", "approve_output"],
+};
+const REPORT = {
+  question: "Must the evaluation be documented?",
+  snapshot_id: 1,
+  corpus_versions: 2,
+  coverage_note: "Searched 2 document versions in corpus snapshot 1.",
+  status_counts: { supported: 1, unsupported: 1 },
+  assertions: [
+    {
+      text: "The agency must document its evaluation.",
+      kind: "legal_rule",
+      status: "supported",
+      support: [
+        {
+          evidence_id: `${PARA}:0-10`,
+          quote: "The agency",
+          passed: true,
+          match: "exact",
+          reason: null,
+        },
+      ],
+      verifier_verdict: "supported",
+      verifier_quotes: [],
+      verifier_rationale: "Quoted text states the rule.",
+      citations: [],
+      issues: [],
+      human_validated: false,
+    },
+    {
+      text: "The protest was sustained.",
+      kind: "holding",
+      status: "unsupported",
+      support: [],
+      verifier_verdict: null,
+      verifier_quotes: [],
+      verifier_rationale: null,
+      citations: [],
+      issues: ["no verified supporting quotation"],
+      human_validated: false,
+    },
+  ],
+  unanswered: [],
+  counterarguments: [],
+  unsupported_concerns: [],
+  retrieval_failures: { dense: "timeout" },
+  omitted_evidence: [],
+  disclaimer: "Research aid only. Not legal advice.",
+};
+const RUN = {
+  run_id: "r1",
+  matter_id: "m1",
+  workflow_type: "research",
+  status: "awaiting_approval",
+  snapshot_id: 1,
+  next_step: 6,
+  error: null,
+  budget: { model_calls: 5 },
+  created_at: "2026-12-08T10:00:00Z",
+};
+const GATE = {
+  gate_id: "g1",
+  step_index: 5,
+  gate_type: "attorney_review",
+  subject_sha256: "ab".repeat(32),
+  status: "pending",
+  decided_by: null,
+  decided_at: null,
+  rationale: null,
+  created_at: "2026-12-08T10:00:00Z",
+};
+
+const DOCUMENT = {
+  document_id: "synthetic:b-900010",
+  version_id: VERSION,
+  title: "B-900010 (SYNTHETIC)",
+  tribunal: "GAO",
+  document_type: "decision",
+  decision_date: "2025-06-09",
+  docket_numbers: ["B-900010"],
+  source_system: "synthetic",
+  source_url: null,
+  acquired_at: RUN.created_at,
+  license: "CC0-1.0",
+  is_synthetic: true,
+  paragraphs: [
+    {
+      paragraph_id: PARA,
+      ordinal: 2,
+      kind: "body",
+      text: "The agency relied on FAR 9.505.",
+      footnote_number: null,
+      citations: [
+        { kind: "far", key: "far:9.505", raw: "FAR 9.505", start: 21, end: 30, warnings: [] },
+      ],
+    },
+  ],
+};
+
+async function mockApi(page: Page, actor: object | null, decisions: unknown[] = []) {
+  let session = actor;
+  const steps = [
+    {
+      step_index: 5,
+      step_name: "report",
+      output: REPORT,
+      output_sha256: GATE.subject_sha256,
+      completed_at: RUN.created_at,
+    },
+  ];
+  const handlers: Record<string, (route: Route) => [unknown, number]> = {
+    "GET /api/auth/me": () => (session ? [session, 200] : [{ detail: "no session" }, 401]),
+    "POST /api/auth/login": () => {
+      session = ATTORNEY;
+      return [ATTORNEY, 200];
+    },
+    "GET /api/matters": () => [
+      [{ matter_id: "m1", name: "Synthetic matter", created_at: RUN.created_at }],
+      200,
+    ],
+    "GET /api/matters/m1/runs": () => [[RUN], 200],
+    "GET /api/runs/r1": () => [{ run: RUN, steps, gates: [GATE] }, 200],
+    "POST /api/gates/g1/decision": (route) => {
+      decisions.push(route.request().postDataJSON());
+      return [{ status: "approved" }, 200];
+    },
+    [`GET /api/documents/${encodeURIComponent(VERSION)}`]: () => [DOCUMENT, 200],
+  };
+  await page.route("**/api/**", async (route: Route) => {
+    expect(route.request().headers()["x-lexgraph-csrf"]).toBe("1");
+    const key = `${route.request().method()} ${new URL(route.request().url()).pathname}`;
+    const handler = handlers[key];
+    const [body, status] = handler ? handler(route) : [{ detail: `unmocked ${key}` }, 404];
+    await route.fulfill({ status, json: body });
+  });
+}
+
+test("login leads to the matter list", async ({ page }) => {
+  await mockApi(page, null);
+  await page.goto("/");
+  await page.getByLabel("Email").fill("atty@a.example");
+  await page.getByLabel("Password").fill("correct horse battery staple");
+  await page.getByRole("button", { name: "Sign in" }).click();
+  await expect(page.getByRole("link", { name: "Synthetic matter" })).toBeVisible();
+});
+
+test("report shows statuses, degraded retrieval and requires a rationale to approve", async ({
+  page,
+}) => {
+  const decisions: unknown[] = [];
+  await mockApi(page, ATTORNEY, decisions);
+  await page.goto("/#/runs/r1");
+  await expect(page.getByRole("note").first()).toHaveText("Research aid only. Not legal advice.");
+  await expect(page.getByTestId("assertion")).toHaveCount(2);
+  await expect(page.getByTestId("assertion").nth(1)).toContainText("unsupported");
+  await expect(page.getByTestId("assertion").first()).toContainText(
+    "not yet validated by an attorney",
+  );
+  await expect(page.getByRole("alert")).toContainText("dense: timeout");
+  const approve = page.getByRole("button", { name: "Approve" });
+  await expect(approve).toBeDisabled();
+  await page.getByLabel("Decision rationale").fill("Reviewed against the cited decision.");
+  await approve.click();
+  await expect
+    .poll(() => decisions)
+    .toEqual([
+      {
+        approve: true,
+        subject_sha256: GATE.subject_sha256,
+        rationale: "Reviewed against the cited decision.",
+      },
+    ]);
+});
+
+test("paralegals cannot decide gates", async ({ page }) => {
+  await mockApi(page, {
+    ...ATTORNEY,
+    role: "paralegal",
+    permissions: ["view_matter", "run_workflow"],
+  });
+  await page.goto("/#/runs/r1");
+  await expect(
+    page.getByText("Only an attorney on this matter can decide this gate."),
+  ).toBeVisible();
+  await expect(page.getByRole("button", { name: "Approve" })).toHaveCount(0);
+});
+
+test("evidence links open the reader with the exact span highlighted", async ({ page }) => {
+  await mockApi(page, ATTORNEY);
+  await page.goto("/#/runs/r1");
+  await page.getByRole("link", { name: `${PARA}:0-10` }).click();
+  await expect(page.getByText("SYNTHETIC document — not legal authority.")).toBeVisible();
+  const paragraph = page.locator(`[id="${PARA}"]`);
+  await expect(paragraph.locator("mark.bg-amber-300")).toHaveText("The agency");
+  await expect(paragraph.locator("mark.bg-sky-100")).toHaveText("FAR 9.505");
+  await expect(paragraph).toContainText("The agency relied on FAR 9.505.");
+});

@@ -1,0 +1,19 @@
+[project]
+name = "lexgraph"
+version = "0.1.0"
+description = "LexGraph AI deterministic core: documents, provenance, citations, evidence, verification contracts, policy, approvals, retrieval baselines and evaluation metrics."
+requires-python = ">=3.12"
+dependencies = [
+    "httpx2>=2.18",
+    "neo4j>=6.4",
+    "psycopg-pool>=3.3",
+    "psycopg[binary]>=3.3",
+    "pydantic>=2.10",
+]
+
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/lexgraph"]

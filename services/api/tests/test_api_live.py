@@ -1,0 +1,309 @@
+"""Live API tests: real PostgreSQL behind the full FastAPI stack, MOCKED model backend.
+
+Skipped with a reason when PostgreSQL is unavailable (``LEXGRAPH_REQUIRE_INTEGRATION=1``
+turns that into a failure). The mock model returns minimal schema-valid JSON per prompt
+type; nothing here measures model quality.
+"""
+
+import asyncio
+import json
+from collections.abc import Iterator
+from datetime import UTC, date, datetime
+from pathlib import Path
+from typing import Any
+from urllib.parse import quote
+
+import pytest
+from fastapi.testclient import TestClient
+from pydantic import SecretStr
+
+from lexgraph.common.hashing import sha256_text
+from lexgraph.documents.builder import SourceDocument
+from lexgraph.documents.model import DataClassification, DocumentMetadata, Provenance
+from lexgraph.gateway.client import ChatRequest, ChatResult
+from lexgraph.gateway.config import ModelRoute
+from lexgraph.ingestion.pipeline import AcceptedDocument, normalize_source
+from lexgraph.security.model import Role
+from lexgraph.security.store import NewUser
+from lexgraph_api.app import create_app
+from lexgraph_api.container import Container, build_container
+from lexgraph_api.settings import Environment, Settings
+
+FIXTURES = Path(__file__).resolve().parents[3] / "datasets" / "fixtures" / "synthetic"
+PASSWORD = "correct horse battery staple"  # noqa: S105 - test-only credential
+CSRF = {"X-LexGraph-CSRF": "1"}
+LOOP = {"loop_factory": asyncio.SelectorEventLoop}  # psycopg async needs a selector loop
+
+
+class MinimalModel:
+    """MOCK chat backend returning minimal valid JSON for each prompt type."""
+
+    async def complete(self, route: ModelRoute, request: ChatRequest) -> ChatResult:
+        if "You plan legal research" in request.system:
+            body: dict[str, Any] = {"issues": ["issue"], "queries": ["evaluation documented"]}
+        else:
+            body = {"assertions": [], "unanswered": ["not determinable from mock"]}
+        return ChatResult(
+            text=json.dumps(body),
+            model_id=route.model_id,
+            input_tokens=1,
+            output_tokens=1,
+            latency_ms=1,
+            finish_reason="stop",
+            attempts=1,
+        )
+
+
+def _source(name: str, key: str, decided: date) -> SourceDocument:
+    text = (FIXTURES / name).read_text(encoding="utf-8")
+    return SourceDocument(
+        source_key=key,
+        raw_text=text,
+        metadata=DocumentMetadata(
+            title=f"{key} (SYNTHETIC)",
+            tribunal="GAO",
+            jurisdiction="US-federal",
+            document_type="decision",
+            decision_date=decided,
+            docket_numbers=(key,),
+        ),
+        provenance=Provenance(
+            source_system="synthetic",
+            source_url=None,
+            acquired_at=datetime(2026, 12, 8, tzinfo=UTC),
+            acquisition_method="fixture",
+            license="CC0-1.0",
+            raw_sha256=sha256_text(text),
+            is_synthetic=True,
+        ),
+        classification=DataClassification.PUBLIC,
+    )
+
+
+async def _seed(container: Container) -> None:
+    security = container.security
+    await security.create_tenant("firm-a", "A")
+    await security.create_tenant("firm-b", "B")
+    for tenant, email, role in [
+        ("firm-a", "atty@a.example", Role.ATTORNEY),
+        ("firm-a", "admin@a.example", Role.ADMIN),
+        ("firm-b", "atty@b.example", Role.ATTORNEY),
+    ]:
+        await security.create_user(
+            None,
+            NewUser(
+                tenant_id=tenant, email=email, name=email, role=role, password=SecretStr(PASSWORD)
+            ),
+        )
+    versions = []
+    for name, key, decided in [
+        ("decision_alpha.txt", "B-900001.2", date(2026, 3, 3)),
+        ("decision_beta.txt", "B-900010", date(2025, 6, 9)),
+    ]:
+        outcome = normalize_source(_source(name, key, decided))
+        assert isinstance(outcome, AcceptedDocument)
+        await container.corpus.store_accepted(outcome)
+        versions.append(outcome.version.version_id)
+    snapshot = await container.snapshots.create("api-test", versions)
+    await container.snapshots.activate(snapshot.snapshot_id)
+
+
+@pytest.fixture
+def client(database_url: str, tmp_path: Path) -> Iterator[TestClient]:
+    routes = tmp_path / "routes.json"
+    route = {"base_url": "https://models.invalid/v1", "model_id": "mock-a"}
+    roles = [
+        "research_planner",
+        "assertion_extractor",
+        "evidence_verifier",
+        "opposing_counsel",
+        "synthesizer",
+        "ontology_extractor",
+    ]
+    config = {role: route for role in roles}
+    config["evidence_verifier"] = {**route, "model_id": "mock-b"}
+    routes.write_text(json.dumps({"routes": config}), encoding="utf-8")
+    settings = Settings(
+        environment=Environment.TEST,
+        database_url=SecretStr(database_url),
+        model_routes_path=routes,
+        secure_cookies=False,
+    )
+
+    async def factory(s: Settings) -> Container:
+        container = await build_container(s, chat=MinimalModel())
+        await _seed(container)
+        return container
+
+    with TestClient(create_app(settings, factory), backend_options=LOOP) as test_client:
+        yield test_client
+
+
+def login(client: TestClient, email: str) -> None:
+    response = client.post(
+        "/api/auth/login", json={"email": email, "password": PASSWORD}, headers=CSRF
+    )
+    assert response.status_code == 200, response.text
+
+
+def test_readiness_and_authentication(client: TestClient) -> None:
+    ready = client.get("/readyz").json()
+    assert ready["status"] == "ready"
+    assert ready["checks"] == {
+        "database": "ok",
+        "model_gateway": "ok",
+        "graph": "not_configured",
+        "dense_retrieval": "not_configured",
+    }
+    assert client.get("/api/auth/me").status_code == 401
+    no_csrf = client.post("/api/auth/login", json={"email": "atty@a.example", "password": PASSWORD})
+    assert no_csrf.status_code == 403
+    bad = client.post(
+        "/api/auth/login",
+        json={"email": "atty@a.example", "password": "wrong-password!"},
+        headers=CSRF,
+    )
+    assert bad.status_code == 401
+    login(client, "atty@a.example")
+    me = client.get("/api/auth/me").json()
+    assert me["role"] == "attorney"
+    assert "approve_output" in me["permissions"]
+    assert client.post("/api/matters", json={"name": "x"}).status_code == 403  # CSRF required
+    assert client.post("/api/auth/logout", headers=CSRF).status_code == 204
+    assert client.get("/api/auth/me").status_code == 401
+
+
+def test_research_run_through_gate(client: TestClient) -> None:
+    login(client, "atty@a.example")
+    matter = client.post("/api/matters", json={"name": "Synthetic"}, headers=CSRF).json()[
+        "matter_id"
+    ]
+    started = client.post(
+        f"/api/matters/{matter}/runs",
+        headers=CSRF,
+        json={
+            "workflow_type": "research",
+            "payload": {"question": "Must an evaluation be documented?"},
+        },
+    )
+    assert started.status_code == 202, started.text
+    run_id = started.json()["run_id"]
+    engine = client.app.state.container.engine  # type: ignore[attr-defined]
+    assert client.portal.call(engine.run_next) is not None  # type: ignore[union-attr]
+    detail = client.get(f"/api/runs/{run_id}").json()
+    assert detail["run"]["status"] == "awaiting_approval"
+    assert [s["step_name"] for s in detail["steps"]][-1] == "report"
+    gate = detail["gates"][0]
+    assert gate["subject_sha256"] == detail["steps"][-1]["output_sha256"]
+    decision = client.post(
+        f"/api/gates/{gate['gate_id']}/decision",
+        headers=CSRF,
+        json={"approve": True, "subject_sha256": gate["subject_sha256"], "rationale": "Reviewed."},
+    )
+    assert decision.json() == {"status": "approved"}
+    client.portal.call(engine.run_next)  # type: ignore[union-attr]
+    assert client.get(f"/api/runs/{run_id}").json()["run"]["status"] == "completed"
+    assert [r["run_id"] for r in client.get(f"/api/matters/{matter}/runs").json()] == [run_id]
+
+    client.post("/api/auth/logout", headers=CSRF)
+    login(client, "atty@b.example")
+    assert client.get(f"/api/runs/{run_id}").status_code == 404  # other tenant
+    assert client.get(f"/api/matters/{matter}/runs").status_code == 404
+
+
+def test_reader_evidence_search_and_admin(client: TestClient) -> None:
+    login(client, "admin@a.example")
+    hits = client.get("/api/search", params={"q": "organizational conflict of interest"}).json()
+    assert hits["hits"][0]["document_id"] == "synthetic:b-900010"
+    version_id = hits["hits"][0]["version_id"]
+    document = client.get(f"/api/documents/{version_id}").json()
+    assert document["is_synthetic"] is True
+    cited = [c for p in document["paragraphs"] for c in p["citations"]]
+    assert any(c["key"] == "far:9.505" for c in cited)
+    paragraph = document["paragraphs"][3]
+    # Evidence ids contain '#', so clients must percent-encode them in URLs.
+    encoded = quote(f"{paragraph['paragraph_id']}:0-10", safe="")
+    evidence = client.get(f"/api/evidence/{encoded}").json()
+    assert evidence["text"] == paragraph["text"][:10]
+    assert client.get("/api/evidence/not-an-id").status_code == 404
+    assert client.get("/api/documents/synthetic:missing@0000000000000000").status_code == 404
+    assert client.get("/api/graph/neighbors", params={"key": "x"}).status_code == 503
+
+    created = client.post(
+        "/api/admin/users",
+        headers=CSRF,
+        json={"email": "para@a.example", "name": "P", "role": "paralegal", "password": PASSWORD},
+    )
+    assert created.status_code == 201
+    actions = [entry["action"] for entry in client.get("/api/admin/audit").json()]
+    assert "user.create" in actions
+    assert all(entry["correlation_id"] for entry in client.get("/api/admin/audit").json()[:1])
+    assert (
+        client.post(
+            "/api/matters/00000000-0000-0000-0000-000000000000/runs",
+            headers=CSRF,
+            json={"workflow_type": "research", "payload": {}},
+        ).status_code
+        == 403
+    )
+
+
+def test_membership_cancel_rewind_and_not_found(client: TestClient) -> None:
+    login(client, "admin@a.example")
+    created = client.post(
+        "/api/admin/users",
+        headers=CSRF,
+        json={"email": "para@a.example", "name": "P", "role": "paralegal", "password": PASSWORD},
+    )
+    paralegal_id = created.json()["user_id"]
+    client.post("/api/auth/logout", headers=CSRF)
+
+    login(client, "atty@a.example")
+    matter = client.post("/api/matters", json={"name": "M"}, headers=CSRF).json()["matter_id"]
+    assert [m["matter_id"] for m in client.get("/api/matters").json()] == [matter]
+    added = client.post(
+        f"/api/matters/{matter}/members", headers=CSRF, json={"user_id": paralegal_id}
+    )
+    assert added.status_code == 204
+    run_id = client.post(
+        f"/api/matters/{matter}/runs",
+        headers=CSRF,
+        json={
+            "workflow_type": "research",
+            "payload": {"question": "A sufficiently long question?"},
+        },
+    ).json()["run_id"]
+    assert client.post(f"/api/runs/{run_id}/cancel", headers=CSRF).status_code == 204
+    assert client.get(f"/api/runs/{run_id}").json()["run"]["status"] == "cancelled"
+    rewind = client.post(f"/api/runs/{run_id}/rewind", headers=CSRF, json={"step_index": 0})
+    assert rewind.status_code == 409
+    missing = "00000000-0000-0000-0000-000000000001"
+    assert client.get(f"/api/runs/{missing}").status_code == 404
+    client.post("/api/auth/logout", headers=CSRF)
+
+    login(client, "para@a.example")  # matter member: can view, cannot approve
+    assert client.get(f"/api/runs/{run_id}").status_code == 200
+    assert "approve_output" not in client.get("/api/auth/me").json()["permissions"]
+
+
+def test_workflow_routes_without_model_gateway(database_url: str) -> None:
+    settings = Settings(
+        environment=Environment.TEST, database_url=SecretStr(database_url), secure_cookies=False
+    )
+
+    async def factory(s: Settings) -> Container:
+        container = await build_container(s)
+        await _seed(container)
+        return container
+
+    with TestClient(create_app(settings, factory), backend_options=LOOP) as bare:
+        assert bare.get("/readyz").json()["checks"]["model_gateway"] == "not_configured"
+        login(bare, "atty@a.example")
+        matter = bare.post("/api/matters", json={"name": "M"}, headers=CSRF).json()["matter_id"]
+        started = bare.post(
+            f"/api/matters/{matter}/runs",
+            headers=CSRF,
+            json={"workflow_type": "research", "payload": {}},
+        )
+        assert started.status_code == 503
+        assert bare.post(f"/api/runs/{matter}/cancel", headers=CSRF).status_code == 503

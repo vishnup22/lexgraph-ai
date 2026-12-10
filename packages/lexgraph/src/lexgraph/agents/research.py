@@ -1,0 +1,223 @@
+"""Research workflow: plan -> retrieve -> synthesize -> verify -> challenge -> report (gate).
+
+Every model step has one responsibility and a typed contract; every deterministic step is
+code. The final report is a draft until an attorney approves it at the gate.
+"""
+
+from dataclasses import dataclass
+
+from pydantic import BaseModel, ConfigDict, Field
+
+from lexgraph.agents.contracts import DraftFindings, OpposingAnalysis, ResearchPlan
+from lexgraph.agents.evidence import load_evidence
+from lexgraph.agents.verify import (
+    AssertionStatus,
+    AssertionVerifier,
+    Claim,
+    QuoteResult,
+    VerifiedAssertion,
+    quote_results,
+)
+from lexgraph.gateway.gateway import ModelGateway
+from lexgraph.persistence.corpus import CorpusRepository
+from lexgraph.persistence.database import Database
+from lexgraph.persistence.snapshots import SnapshotRepository
+from lexgraph.retrieval.pipeline import RetrievalPipeline
+from lexgraph.retrieval.types import MetadataFilter, RetrievalTrace
+from lexgraph.verification.lookup import SnapshotDecisionLookup
+from lexgraph.verification.support import check_support
+from lexgraph.workflows.model import StepContext, StepSpec, WorkflowDefinition
+
+DISCLAIMER = (
+    "DRAFT FOR ATTORNEY REVIEW. Generated with automated assistance; not legal advice and not "
+    "relied upon until approved by a supervising attorney."
+)
+
+
+@dataclass(frozen=True, slots=True)
+class AgentServices:
+    gateway: ModelGateway
+    retrieval: RetrievalPipeline
+    corpus: CorpusRepository
+    database: Database
+
+
+class ResearchInput(BaseModel):
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    question: str = Field(min_length=10, max_length=4000)
+    filters: MetadataFilter = MetadataFilter()
+
+
+class Retrieved(BaseModel):
+    paragraph_ids: list[str]
+    trace: RetrievalTrace
+
+
+class Synthesis(BaseModel):
+    findings: DraftFindings
+    evidence_ids: list[str]
+    omitted_evidence: list[str]
+
+
+class Verification(BaseModel):
+    assertions: list[VerifiedAssertion]
+
+
+class CheckedCounterargument(BaseModel):
+    argument: str
+    kind: str
+    support: list[QuoteResult]
+    supported: bool
+
+
+class Challenge(BaseModel):
+    counterarguments: list[CheckedCounterargument]
+    unsupported_concerns: list[str]
+    skipped_reason: str | None = None
+
+
+class ResearchReport(BaseModel):
+    question: str
+    snapshot_id: int
+    corpus_versions: int
+    coverage_note: str
+    status_counts: dict[str, int]
+    assertions: list[VerifiedAssertion]
+    unanswered: list[str]
+    counterarguments: list[CheckedCounterargument]
+    unsupported_concerns: list[str]
+    retrieval_failures: dict[str, str]
+    omitted_evidence: list[str]
+    disclaimer: str = DISCLAIMER
+
+
+class ResearchSteps:
+    def __init__(self, services: AgentServices) -> None:
+        self._s = services
+        self._gateway = services.gateway
+
+    async def plan(self, ctx: StepContext) -> ResearchPlan:
+        question = ResearchInput.model_validate(ctx.input).question
+        prompt = self._gateway.prompts.render("research_planner", {"question": question})
+        return await self._gateway.generate(prompt, ResearchPlan, ctx.budget)
+
+    async def retrieve(self, ctx: StepContext) -> Retrieved:
+        request = ResearchInput.model_validate(ctx.input)
+        queries = [request.question, *ctx.output("plan", ResearchPlan).queries]
+        passages, trace = await self._s.retrieval.retrieve(
+            queries, ctx.snapshot_id, request.filters
+        )
+        return Retrieved(paragraph_ids=[p.paragraph_id for p in passages], trace=trace)
+
+    async def synthesize(self, ctx: StepContext) -> Synthesis:
+        question = ResearchInput.model_validate(ctx.input).question
+        retrieved = ctx.output("retrieve", Retrieved).paragraph_ids
+        evidence = await load_evidence(self._s.corpus, retrieved)
+        omitted = list(evidence.omitted)
+        if not evidence.passages:
+            empty = DraftFindings(assertions=[], unanswered=[f"No evidence retrieved: {question}"])
+            return Synthesis(findings=empty, evidence_ids=[], omitted_evidence=omitted)
+        prompt = self._gateway.prompts.render(
+            "synthesizer", {"question": question, "evidence": evidence.block()}
+        )
+        ctx.record(evidence.package(prompt, {"question": question}))
+        findings = await self._gateway.generate(prompt, DraftFindings, ctx.budget)
+        return Synthesis(
+            findings=findings, evidence_ids=sorted(evidence.scope), omitted_evidence=omitted
+        )
+
+    async def verify(self, ctx: StepContext) -> Verification:
+        synthesis = ctx.output("synthesize", Synthesis)
+        evidence = await load_evidence(self._s.corpus, synthesis.evidence_ids)
+        verifier = AssertionVerifier(
+            self._gateway, SnapshotDecisionLookup(self._s.database, ctx.snapshot_id)
+        )
+        results = []
+        for item in synthesis.findings.assertions:
+            claim = Claim(text=item.text, kind=item.kind.value, support=tuple(item.support))
+            results.append(await verifier.verify(ctx, claim, evidence))
+        return Verification(assertions=results)
+
+    async def challenge(self, ctx: StepContext) -> Challenge:
+        positive = (AssertionStatus.SUPPORTED, AssertionStatus.PARTIALLY_SUPPORTED)
+        accepted = [
+            a.text for a in ctx.output("verify", Verification).assertions if a.status in positive
+        ]
+        if not accepted:
+            return Challenge(
+                counterarguments=[],
+                unsupported_concerns=[],
+                skipped_reason="no supported assertions to challenge",
+            )
+        retrieved = ctx.output("retrieve", Retrieved).paragraph_ids
+        evidence = await load_evidence(self._s.corpus, retrieved)
+        position = "\n".join(f"- {text}" for text in accepted)
+        prompt = self._gateway.prompts.render(
+            "opposing_counsel", {"position": position, "evidence": evidence.block()}
+        )
+        ctx.record(evidence.package(prompt, {"position": position}))
+        analysis = await self._gateway.generate(prompt, OpposingAnalysis, ctx.budget)
+        checked = []
+        for counter in analysis.counterarguments:
+            checks = check_support(list(counter.support), evidence.registry, evidence.scope)
+            results = quote_results(checks)
+            checked.append(
+                CheckedCounterargument(
+                    argument=counter.argument,
+                    kind=counter.kind.value,
+                    support=results,
+                    supported=any(r.passed for r in results),
+                )
+            )
+        return Challenge(
+            counterarguments=checked, unsupported_concerns=analysis.unsupported_concerns
+        )
+
+    async def report(self, ctx: StepContext) -> ResearchReport:
+        assertions = ctx.output("verify", Verification).assertions
+        synthesis = ctx.output("synthesize", Synthesis)
+        challenge = ctx.output("challenge", Challenge)
+        failures = ctx.output("retrieve", Retrieved).trace.failures
+        versions = len(await SnapshotRepository(self._s.database).version_ids(ctx.snapshot_id))
+        return ResearchReport(
+            question=ResearchInput.model_validate(ctx.input).question,
+            snapshot_id=ctx.snapshot_id,
+            corpus_versions=versions,
+            coverage_note=coverage_note(ctx.snapshot_id, versions),
+            status_counts=status_counts(assertions),
+            assertions=assertions,
+            unanswered=synthesis.findings.unanswered,
+            counterarguments=challenge.counterarguments,
+            unsupported_concerns=challenge.unsupported_concerns,
+            retrieval_failures={method.value: reason for method, reason in failures.items()},
+            omitted_evidence=synthesis.omitted_evidence,
+        )
+
+
+def status_counts(assertions: list[VerifiedAssertion]) -> dict[str, int]:
+    return {s.value: sum(a.status is s for a in assertions) for s in AssertionStatus}
+
+
+def coverage_note(snapshot_id: int, versions: int) -> str:
+    return (
+        f"Searched corpus snapshot {snapshot_id} ({versions} document versions) only. "
+        "Absence of an authority here is not evidence that none exists."
+    )
+
+
+def research_workflow(services: AgentServices) -> WorkflowDefinition:
+    steps = ResearchSteps(services)
+    return WorkflowDefinition(
+        "research",
+        1,
+        ResearchInput,
+        [
+            StepSpec("plan", steps.plan),
+            StepSpec("retrieve", steps.retrieve),
+            StepSpec("synthesize", steps.synthesize),
+            StepSpec("verify", steps.verify),
+            StepSpec("challenge", steps.challenge),
+            StepSpec("report", steps.report, gate="attorney_review"),
+        ],
+    )

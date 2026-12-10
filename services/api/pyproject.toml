@@ -1,0 +1,19 @@
+[project]
+name = "lexgraph-api"
+version = "0.1.0"
+description = "LexGraph AI HTTP API (FastAPI)."
+requires-python = ">=3.12"
+dependencies = ["lexgraph", "fastapi>=0.115", "uvicorn>=0.32", "httpx2>=2.18"]
+
+[project.scripts]
+lexgraph-admin = "lexgraph_api.cli:main"
+
+[tool.uv.sources]
+lexgraph = { workspace = true }
+
+[build-system]
+requires = ["hatchling>=1.25"]
+build-backend = "hatchling.build"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/lexgraph_api"]

@@ -1,0 +1,209 @@
+"""Live PostgreSQL tests for WP03b (corpus storage, ingestion, snapshots)."""
+
+from collections.abc import Callable
+
+import psycopg
+import pytest
+
+from lexgraph.common.errors import IntegrityError
+from lexgraph.documents.builder import SourceDocument
+from lexgraph.documents.model import DataClassification
+from lexgraph.ingestion.pipeline import AcceptedDocument, normalize_source
+from lexgraph.persistence.corpus import CorpusRepository, StoreStatus
+from lexgraph.persistence.database import Database
+from lexgraph.persistence.ingest import ingest_sources
+from lexgraph.persistence.migrations import apply_migrations
+from lexgraph.persistence.snapshots import SnapshotError, SnapshotRepository
+
+pytestmark = pytest.mark.anyio
+SourceFactory = Callable[..., SourceDocument]
+
+
+def _accepted(source: SourceDocument) -> AcceptedDocument:
+    outcome = normalize_source(source)
+    assert isinstance(outcome, AcceptedDocument)
+    return outcome
+
+
+async def _count(db: Database, table: str) -> int:
+    async with db.transaction() as conn:
+        query = psycopg.sql.SQL("SELECT count(*) AS n FROM {}").format(
+            psycopg.sql.Identifier(table)
+        )
+        row = await (await conn.execute(query)).fetchone()
+    assert row is not None
+    return int(row["n"])
+
+
+async def test_migrations_are_idempotent(database: Database) -> None:
+    assert await apply_migrations(database) == []
+
+
+async def test_store_and_reload_round_trip(
+    database: Database, alpha_text: str, make_source: SourceFactory
+) -> None:
+    repo = CorpusRepository(database)
+    accepted = _accepted(make_source(alpha_text))
+    outcome = await repo.store_accepted(accepted)
+    assert outcome.status is StoreStatus.STORED
+    loaded = await repo.load_version(accepted.version.version_id)
+    assert loaded == accepted.version
+    assert await _count(database, "citations") == len(accepted.citations)
+    assert await repo.load_version("synthetic:none@" + "0" * 16) is None
+
+
+async def test_restore_is_idempotent_and_records_acquisitions(
+    database: Database, alpha_text: str, make_source: SourceFactory
+) -> None:
+    repo = CorpusRepository(database)
+    accepted = _accepted(make_source(alpha_text))
+    await repo.store_accepted(accepted)
+    again = await repo.store_accepted(accepted)
+    assert again.status is StoreStatus.ALREADY_PRESENT
+    assert await _count(database, "document_versions") == 1
+    assert await _count(database, "acquisitions") == 1
+    later = accepted.version.provenance.model_copy(
+        update={"acquired_at": accepted.version.provenance.acquired_at.replace(year=2027)}
+    )
+    reacquired = accepted.model_copy(
+        update={"version": accepted.version.model_copy(update={"provenance": later})}
+    )
+    await repo.store_accepted(reacquired)
+    assert await _count(database, "acquisitions") == 2
+    reloaded = await repo.load_version(accepted.version.version_id)
+    assert reloaded is not None
+    assert reloaded.provenance == accepted.version.provenance  # earliest acquisition
+
+
+async def test_source_text_is_immutable_in_the_database(
+    database: Database, alpha_text: str, make_source: SourceFactory
+) -> None:
+    repo = CorpusRepository(database)
+    accepted = _accepted(make_source(alpha_text))
+    await repo.store_accepted(accepted)
+    for statement in (
+        "UPDATE document_versions SET raw_text = 'tampered'",
+        "UPDATE paragraphs SET text = 'tampered'",
+    ):
+        with pytest.raises(psycopg.errors.IntegrityConstraintViolation, match="immutable"):
+            async with database.transaction() as conn:
+                await conn.execute(statement.encode())
+
+
+async def test_hash_collision_is_detected(
+    database: Database, alpha_text: str, make_source: SourceFactory
+) -> None:
+    repo = CorpusRepository(database)
+    accepted = _accepted(make_source(alpha_text))
+    await repo.store_accepted(accepted)
+    async with database.transaction() as conn:
+        await conn.execute(
+            "ALTER TABLE document_versions DISABLE TRIGGER document_versions_immutable"
+        )
+        await conn.execute("UPDATE document_versions SET content_sha256 = repeat('0', 64)")
+        await conn.execute(
+            "ALTER TABLE document_versions ENABLE TRIGGER document_versions_immutable"
+        )
+    with pytest.raises(IntegrityError, match="hash collision"):
+        await repo.store_accepted(accepted)
+
+
+async def test_exact_duplicates_are_recorded(
+    database: Database, alpha_text: str, make_source: SourceFactory
+) -> None:
+    repo = CorpusRepository(database)
+    first = await repo.store_accepted(_accepted(make_source(alpha_text)))
+    second = await repo.store_accepted(_accepted(make_source(alpha_text, source_key="B-900099")))
+    assert second.duplicate_of == (first.version_id,)
+    assert await _count(database, "content_duplicates") == 1
+
+
+async def test_ingest_report_and_resumability(
+    database: Database, alpha_text: str, make_source: SourceFactory
+) -> None:
+    repo = CorpusRepository(database)
+    batch = [
+        make_source(alpha_text),
+        make_source("too short", source_key="B-900002"),
+        make_source(
+            alpha_text, source_key="B-900003", classification=DataClassification.EXPORT_CONTROLLED
+        ),
+        make_source(alpha_text, source_key="bad#key"),
+    ]
+    report = await ingest_sources(batch, repo)
+    assert len(report.stored) == 1
+    assert report.quarantined == ["B-900002", "bad#key"]
+    assert report.rejected == ["B-900003"]
+    assert report.complete
+    async with database.transaction() as conn:
+        rejection = await (await conn.execute("SELECT * FROM ingestion_rejections")).fetchone()
+    assert rejection is not None
+    assert set(rejection) == {"rejection_id", "source_system", "source_key", "reason", "created_at"}
+
+    rerun = await ingest_sources(batch, repo)
+    assert rerun.stored == []
+    assert rerun.already_present == report.stored
+    assert await _count(database, "quarantine") == 2  # quarantine is idempotent too
+
+
+async def test_ingest_records_failures_and_continues(
+    database: Database, alpha_text: str, make_source: SourceFactory
+) -> None:
+    repo = CorpusRepository(database)
+    await repo.store_accepted(_accepted(make_source(alpha_text)))
+    async with database.transaction() as conn:
+        await conn.execute(
+            "ALTER TABLE document_versions DISABLE TRIGGER document_versions_immutable"
+        )
+        await conn.execute("UPDATE document_versions SET content_sha256 = repeat('0', 64)")
+    report = await ingest_sources(
+        [make_source(alpha_text), make_source(alpha_text, source_key="B-900004")], repo
+    )
+    assert [f.source_key for f in report.failed] == ["B-900001.2"]
+    assert "hash collision" in report.failed[0].error
+    assert len(report.stored) == 1
+    assert not report.complete
+
+
+async def test_docket_lookup(
+    database: Database, alpha_text: str, make_source: SourceFactory
+) -> None:
+    repo = CorpusRepository(database)
+    stored = await repo.store_accepted(_accepted(make_source(alpha_text)))
+    assert await repo.versions_for_docket("b-900001.2") == [stored.version_id]
+    assert await repo.versions_for_docket("B-999999") == []
+
+
+async def test_snapshot_activation_and_rollback(
+    database: Database, alpha_text: str, make_source: SourceFactory
+) -> None:
+    repo, snapshots = CorpusRepository(database), SnapshotRepository(database)
+    v1 = (await repo.store_accepted(_accepted(make_source(alpha_text)))).version_id
+    v2 = (
+        await repo.store_accepted(_accepted(make_source(alpha_text + "\n\nAddendum paragraph.")))
+    ).version_id
+    assert await snapshots.active() is None
+    first = await snapshots.create("2026-12-a", [v1, v1])
+    second = await snapshots.create("2026-12-b", [v1, v2])
+    assert await snapshots.version_ids(second.snapshot_id) == sorted([v1, v2])
+    with pytest.raises(SnapshotError, match="no previous"):
+        await snapshots.rollback()
+    await snapshots.activate(first.snapshot_id)
+    await snapshots.activate(second.snapshot_id)
+    assert (await snapshots.activate(second.snapshot_id)).is_active  # re-activation is a no-op
+    active = await snapshots.active()
+    assert active is not None
+    assert active.label == "2026-12-b"
+    restored = await snapshots.rollback()
+    assert restored.label == "2026-12-a"
+    assert (await snapshots.active()) == restored
+
+
+async def test_snapshot_validation(database: Database) -> None:
+    snapshots = SnapshotRepository(database)
+    with pytest.raises(SnapshotError, match="at least one"):
+        await snapshots.create("empty", [])
+    with pytest.raises(SnapshotError, match="unknown versions"):
+        await snapshots.create("ghost", ["synthetic:x@" + "0" * 16])
+    with pytest.raises(SnapshotError, match="unknown snapshot"):
+        await snapshots.activate(999)

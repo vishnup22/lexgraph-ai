@@ -1,0 +1,236 @@
+# PLAN.md — LexGraph AI master plan and progress tracker
+
+Engineering rules: `AGENTS.md`. Claim labels used below: **VERIFIED** (inspected evidence),
+**PROPOSED** (recommendation), **ASSUMPTION** (not independently established), **OPEN**
+(needs approval or investigation).
+
+## 1. Product goal
+
+An accuracy-first, evidence-grounded, multi-agent legal research platform for U.S. federal
+procurement law (initially GAO bid protests, FAR, and related tribunals) that measurably
+improves research completeness, citation and assertion verification, and traceability, with
+attorney approval gates on every consequential output. Target: deployed public-data MVP by
+2026-12-13, demonstration 2026-12-14 (stretch goal; accuracy is not traded for the date).
+
+## 2. Current constraints (owner directives)
+
+| Date | Directive | Effect |
+|---|---|---|
+| 2026-12-08 | Do not access government sites or government data; focus on code. | WP02 (acquisition) is **blocked**. All tests use synthetic fixtures. Remaining dataset research for WP00 is paused. |
+| 2026-12-08 | Mandatory engineering standards adopted. | Recorded in `AGENTS.md`; applied to all work below. |
+| 2026-12-08 | No commits, pushes, deployments, or costs without approval. | Git repository initialized locally with no commits, no remote. |
+| 2026-12-08 | Implement all unblocked code-level WPs without per-WP approval; build acquisition tooling but do not run it. | WP02 tooling done; execution blocked. |
+
+## 3. Delivery realism (stated plainly)
+
+As of 2026-12-08 the stretch date is five days away. A deployed MVP that meets the accuracy
+bar is **not realistic** by 2026-12-13: there is no corpus (WP02 blocked), no benchmark
+(WP14), and no deployment approval. What is realistic: a tested deterministic verification
+core, the API foundation, and a clearly scoped plan. The demo should show only functionality
+that genuinely works, with real (if small) measured results.
+
+## 4. Work packages
+
+Status: `done` · `in progress` · `next` · `planned` · `blocked` · `paused`.
+
+Quality gates that apply to **every** work package (from `AGENTS.md` §10): Ruff format and
+lint (incl. complexity ≤ 10) clean; `mypy --strict` clean; all tests pass; coverage floors
+(core ≥ 90%, verification/authorization/approval ≥ 95%); architecture layering test passes;
+pip-audit reports no known vulnerabilities; vulture reports no dead code; no secrets; an
+independent code review (`AGENTS.md` §12) with verified issues fixed; a completion report.
+
+| WP | Title | Status | Depends on |
+|---|---|---|---|
+| WP00 | Requirements, research, architecture | paused (data research) | — |
+| WP01 | Repository and development infrastructure | done | — |
+| WP02 | Data acquisition and corpus manifests | tooling done; **execution blocked** (OPEN-2) | WP01 |
+| WP03 | Document normalization, citations, provenance | done (WP03a + WP03b) | WP01 |
+| WP04 | Legal ontology and graph ingestion | done (code; deterministic edges only, ONTOLOGY.md) | WP03 |
+| WP05 | Retrieval and reranking | done (code; quality unmeasured) | WP03 |
+| WP06 | Tool services and model gateway | done (code; no provider configured, OPEN-6) | WP01 |
+| WP07 | Multi-agent workflow orchestration | done (code; ADR-0004) | WP06, WP11 |
+| WP08 | Citation resolution and verification | done (code) | WP03, WP05 |
+| WP09 | Assertion extraction and evidence verification | done (code; accuracy unmeasured) | WP05, WP06, WP08 |
+| WP10 | Adversarial research and opposing counsel analysis | done (code) | WP09 |
+| WP11 | Context engineering and persistent human gates | done (code) | WP03 |
+| WP12 | Research workspace and legal reader (frontend) | done (code; mocked E2E) | WP03, WP11 |
+| WP13 | Ontology explorer and verification interface | done (code; mocked E2E) | WP04, WP09, WP12 |
+| WP14 | Benchmark construction and accuracy evaluation | harness done; **benchmark blocked** (needs corpus + attorney labels) | WP02, WP05, WP09 |
+| WP15 | Security and authentication | done (code) | WP01 |
+| WP16 | Cloud deployment and observability | containers + compose done; **cloud blocked** (OPEN-7) | WP15 |
+| WP17 | End-to-end acceptance and demonstration | **blocked** (needs WP02 data, OPEN-6 models) | all Release A |
+| WP18 | Matter management and administrative automation | Release C | WP15 |
+| WP19 | Government contracting opportunity intelligence | Release C | WP02 |
+
+### WP01 — Repository and development infrastructure
+- **Objective:** a monorepo where every quality gate runs locally and in CI.
+- **Scope:** uv workspace (`packages/lexgraph`, `services/api`); Ruff, mypy strict, pytest
+  with coverage floors, architecture layering test, pip-audit, vulture, pre-commit config
+  (incl. gitleaks), GitHub Actions CI definition (not pushed), `.gitignore`, `.env.example`,
+  FastAPI service skeleton with liveness/readiness, structured JSON logging, and correlation ids.
+- **Non-goals:** Docker Compose datastores (added in the first WP that uses them), auth (WP15),
+  frontend tooling (WP12).
+- **Acceptance:** `uv sync` succeeds from clean; all gates in §4 pass; `/healthz` and `/readyz`
+  respond; every response carries `X-Correlation-ID`; architecture test fails on a seeded
+  violation.
+- **Risks:** Python 3.14 wheel availability for future ML dependencies (mitigation: CI matrix
+  3.12 and 3.14). Rollback: delete generated environments; no external state.
+- **Result (2026-12-08):** acceptance met, except that pre-commit and CI run only once a git
+  repository exists (OPEN-1). The CI workflow file is written and parses but has never run on
+  GitHub.
+
+### WP02 — Data acquisition and corpus manifests (blocked)
+- **Objective:** a reproducible, manifest-driven acquisition of public legal sources into
+  immutable raw storage with hashes, licenses, and provenance.
+- **Acceptance:** re-running acquisition is idempotent; every raw object has a SHA-256 hash,
+  a source URL, a license, and an acquisition timestamp; the validation corpus is pinned by
+  manifest hash. Unblocks when the owner lifts the data directive.
+
+### WP03 — Document normalization, citations, provenance (synthetic scope)
+- **Objective:** turn acquired text into immutable, integrity-checked document versions with
+  stable paragraph and evidence ids, extracted citations, and parse-quality verdicts.
+- **Scope (WP03a, now):** id grammar; match-form normalization with offset maps; document,
+  version, paragraph, and provenance models with integrity invariants; deterministic paragraph
+  and footnote segmentation; citation extraction and normalization (GAO, CPD, FAR, DFARS, CFR,
+  U.S.C., reporters, record cites, `Id.`); evidence registry resolving ids to exact source
+  spans; parse-quality validation with quarantine verdicts; exact-duplicate detection.
+- **Scope (WP03b, next):** PostgreSQL persistence with transactional, idempotent ingestion,
+  quarantine table, snapshot activation and rollback; Docker Compose for PostgreSQL.
+- **Non-goals:** PDF parsing (WP02 source dependent), near-duplicate detection (after corpus
+  inspection), ontology extraction (WP04).
+- **Acceptance:** a document version cannot be constructed if any paragraph differs from its
+  raw span or any hash mismatches; every citation span in the output maps to the exact
+  original characters; malformed, unknown, and out-of-range evidence ids are rejected;
+  segmentation and extraction pass golden tests on synthetic fixtures; re-processing identical
+  input yields identical ids (determinism test).
+- **Accuracy tests:** citation extraction precision and recall on a labeled synthetic set
+  (reported as development-set numbers only, never as benchmark results).
+- **Security:** no network access; input size limits; regexes are bounded (no catastrophic
+  backtracking).
+- **Risks:** real-corpus formatting variance is unknown until WP02 (synthetic fixtures model
+  formats observed during WP00 inspection; see §7). Rollback: pure library, no state.
+- **Result WP03a (2026-12-08):** acceptance criteria met on synthetic data. The hand-labelled
+  fixture (16 citations) is extracted exactly; this is a development check on one synthetic
+  document written by the developer, **not** an accuracy result.
+- **WP03b acceptance (next):** PostgreSQL schema migrations; ingestion is transactional and
+  idempotent (re-running a batch changes nothing); quarantine and rejection records are
+  persisted (rejections without content); provenance is stored per acquisition (ADR-0001);
+  cross-version paragraph reconciliation by hash; snapshot activation and rollback are atomic;
+  integration tests run against a real PostgreSQL container; `/readyz` checks the database.
+
+### WP03b – WP16: results (2026-12-08, code level)
+
+"Done (code)" means: implemented; tested with unit tests and with integration tests against
+real local PostgreSQL, Neo4j and Qdrant; all quality gates pass. It does **not** mean
+validated on real legal data, measured for accuracy, or production-ready. Model behaviour is
+tested only with labelled MOCK backends.
+
+- **WP03b persistence.** Forward-only checksummed migrations (0001–0004). Transactional,
+  idempotent ingestion with quarantine and rejection records. Immutability triggers.
+  Snapshots with atomic activation and rollback.
+- **WP02 acquisition tooling.** Manifest-driven fetcher: host allowlist, robots.txt, rate
+  limit, bounded retries, size cap, hash verification. It refuses to run without explicit
+  `--authorized`. GAO JSONL importer. **Never executed against a government source.**
+  Missing adapters are listed in `docs/data-sources.md`.
+- **WP04 ontology.** Typed node and relation schema with mandatory provenance
+  (`ONTOLOGY.md`). Deterministic HAS_PARAGRAPH/CITES edges. Interpretive edges need
+  evidence, run, model and prompt metadata, and start `unreviewed`. `GraphStore` protocol
+  with a Neo4j implementation. No LLM ontology extraction has run.
+- **WP05 retrieval.** Postgres full-text and exact citation lookup, dense retrieval
+  (embeddings + Qdrant), RRF fusion, co-citation graph expansion, optional reranker and
+  multi-query. Every query is scoped to a snapshot. Stale hits are dropped and counted.
+  Backend failures are reported as degraded. Index reconciliation and sync.
+- **WP06 gateway.** Role routing (the verifier must differ from the extractor), versioned
+  TOML prompts, budget enforcement, Pydantic-validated output with one corrective retry, an
+  OpenAI-compatible backend, and a tool allowlist registry (ADR-0005).
+- **WP07/WP11 workflows.** Persistent engine with leases, atomic step commits, context
+  packages, model-call records, bounded retries, cancellation, and approval gates bound to
+  the output hash. Rewind invalidates dependent gates (ADR-0004).
+- **WP08 verification.** Quotation verification (exact, normalized, edited with
+  ellipsis/brackets), citation existence and metadata checks against the snapshot, and the
+  support contract.
+- **WP09/WP10 agents.** Research workflow (plan → retrieve → synthesize → verify →
+  challenge → report → attorney gate) and brief verification workflow. Assertion status is
+  decided deterministically from verified quotes plus an independent verifier verdict.
+  Opposing-counsel counterarguments are verified the same way.
+- **WP15 security.** scrypt passwords, hashed session tokens, lockout, roles and
+  permissions, tenant and matter isolation, append-only audit log with correlation ids,
+  CSRF header, login rate limiting, HttpOnly SameSite=Strict cookies.
+- **API and CLI.** FastAPI routes for auth, matters, runs, gates, reader, evidence, search
+  and graph. `lexgraph-admin` CLI for migrate, tenants and users, ingest, snapshot, index,
+  acquire, evaluate and worker.
+- **WP12/WP13 frontend.** React + TypeScript UI (`services/web`): login, matters, workflow
+  start, run detail with report, assertion verification cards, evidence links, attorney
+  gate panel, legal reader with citation and evidence-span highlighting, search, and the
+  ontology explorer. Playwright E2E runs against a MOCKED API.
+- **WP14 evaluation harness.** Benchmark format with a held-out test split, metrics,
+  citation and quote runners, and E1–E8 retrieval ablations (`EVALUATION.md`). Tested on a
+  SYNTHETIC benchmark only. **No accuracy results exist.**
+- **WP16 deployment.** API/worker and web images (non-root), nginx with CSP, compose `app`
+  profile, CI jobs for datastores and the frontend. A local stack smoke test passed
+  (`DEPLOYMENT.md`). No cloud deployment (OPEN-7). OpenTelemetry not wired.
+
+### WP17 — End-to-end acceptance (blocked)
+Needs: (1) an authorized real corpus (OPEN-2); (2) approved model providers and budget
+(OPEN-6); (3) an attorney-labelled benchmark with a held-out split; (4) a hosting decision
+(OPEN-7) for a deployed demo. Until then, end-to-end runs use mock models only.
+
+## 5. Risk register
+
+| Id | Risk | Mitigation / status |
+|---|---|---|
+| R-1 | Citation and segmentation rules were tuned on synthetic text, so real-corpus behaviour is unknown | Measure on the real corpus once OPEN-2 is lifted; WP14 benchmark |
+| R-2 | Segmentation treats short unpunctuated lines as headings (captions included) | Acceptable for retrieval; revisit with real layouts |
+| R-3 | An authority inside a record citation's description is not reported separately | Pinned by test; re-evaluate in WP08 |
+| R-4 | `Id.` in a footnote is left unresolved instead of guessed | Deliberate (accuracy over recall); exposed as a warning |
+| R-5 | The evidence registry is in-memory | Resolved: evidence resolves from PostgreSQL within a snapshot |
+| R-6 | Login rate limiter is per process | Shared limiter needed for multi-replica deployments (DEPLOYMENT.md) |
+| R-7 | A worker retries a failing claim after a fixed idle delay (no backoff) | Acceptable at current scale; revisit with load testing |
+| R-8 | Re-indexing the graph for a new version of a document replaces only that version's deterministic edges | Edges from superseded versions stay until the version leaves all snapshots; reconcile reports extras |
+| R-9 | E1–E8 definitions were reconstructed, not copied from the original brief | Reconcile before the first real evaluation (EVALUATION.md) |
+| R-10 | Model prompts and verification behaviour are untested against real models | First task after OPEN-6: run the dev benchmark with real models |
+
+## 6. Open decisions requiring owner approval
+
+| Id | Decision | Default until decided |
+|---|---|---|
+| OPEN-1 | Initialize a git repository (`main` + `develop`) | **Resolved 2026-12-08**: initialized locally; HEAD is the unborn `develop` branch. Git cannot create `main` and `develop` refs before a first commit; none has been made (approval needed), no remote |
+| OPEN-2 | Lift the government-data directive for WP02 | Synthetic fixtures only |
+| OPEN-3 | Orchestration framework | **Decided in code (ADR-0004)**: in-house persistent engine; owner may revisit |
+| OPEN-4 | Graph store | Neo4j behind the `GraphStore` protocol (ADR-0003); replaceable |
+| OPEN-5 | Vector store | Qdrant behind the `VectorIndex` protocol (ADR-0003); confirm by E2 vs. E3 ablation on real data |
+| OPEN-6 | Hosted model providers permitted at runtime and the budget for them | None configured |
+| OPEN-7 | Hosting provider and monthly budget | No deployment |
+
+## 7. WP00 findings recorded before the data pause (2026-12-08)
+
+These were inspected before the directive and are kept so that work isn't repeated. No
+further government sources were accessed afterwards.
+
+- **VERIFIED** `KMisener90/GAO-Bid-Protest-Dataset` (GitHub): data files are Git LFS pointers
+  (JSON ≈ 177.5 MB, CSV ≈ 103.6 MB); README states about 5,700 decisions, 2017-12-17 to
+  2025-12-22; the licence file declares CC-BY with "no claim to original government works".
+- **VERIFIED** `acqagent/GAO-Bid-Protest-Nexus` (GitHub): code Apache-2.0, data CC BY 4.0; its
+  ground/outcome coding is model-assigned (README: 27,232 of 33,136 grounds machine-assigned).
+  `data/mapped-decisions.json` holds 5,986 records, and some ids are malformed (e.g. `B-29`).
+  **Not suitable as labels.**
+- **VERIFIED** `Kmisener/GAO-Bid-Protest` (Hugging Face): a single `gao_corpus.jsonl`
+  (406,005,123 bytes; README: 33,193 records, newest decision 2026-10-29). There is **no licence
+  declared** on the dataset card (OPEN; the underlying decisions are U.S. government works).
+  Record fields include url, b_numbers, decision_date, agency, outcome, digest, text,
+  text_noise_pct, protective_order and redacted. Sampled text keeps `[n]` footnotes as
+  trailing blocks and uses U+2010 hyphens in B-numbers (hence the match-form
+  normalization). A sample of 144 records contained about 1,480 `CPD ¶` citations.
+- **VERIFIED** gao.gov returned HTTP 403 to non-browser requests. GovInfo and eCFR APIs were
+  reachable (GovInfo `DEMO_KEY` limit header: 10). CourtListener search requires an API token.
+- **OPEN** One sampled record (B-417297.2) has a decision date that looks inconsistent with
+  its B-number range; it was not verified against the official source.
+
+## 8. Session history
+
+| Date | Session | Outcome |
+|---|---|---|
+| 2026-12-08 | WP00 start | Environment inspected (Python 3.14.2, Node 24.13, uv 0.11.28, pnpm 11.5, Docker 29.5, git 2.48; empty folder, not a git repo). Partial dataset inspection (§6). |
+| 2026-12-08 | Directive | Government data paused; the owner asked to focus on code. Engineering standards adopted (`AGENTS.md`). WP01 and WP03a started. |
+| 2026-12-08 | WP01 + WP03a | Implemented and reviewed. 183 tests pass, 100% line and branch coverage, all gates clean, also verified on Python 3.12. Review found and fixed 3 defects (silent registry overwrite, uncaught oversized input, unbounded paragraph ordinal); 2 more were caught by tests (trailing-newline id acceptance, B-number boundaries). ADR-0001 and ADR-0002 written. |
+| 2026-12-08 | WP02 tooling, WP03b–WP16 (code level) | Git initialized locally (no commits, no remote). Implemented persistence, acquisition tooling (not executed), ontology, retrieval, gateway, workflows, verification, agents, security, API and CLI, web UI, evaluation harness, containers and CI definitions. Final run: 352 Python tests pass with integration required (PostgreSQL, Neo4j, Qdrant live), total coverage 97.83%; ruff, mypy strict, vulture and pip-audit clean. Web: 10 unit and 4 MOCKED-API Playwright tests pass; tsc, ESLint, Prettier and `pnpm audit` clean. A local compose smoke test passed (login, search, matter, graph indexing, ontology endpoint through the nginx proxy). Review and smoke testing found and fixed 5 defects, each with a regression test: (1) login failure accounting was rolled back; (2) the CLI printed tracebacks for operator errors; (3) the Neo4j test fixture wiped the whole shared database; (4) the container leaked resources when construction failed; (5) the gateway accepted route files missing a prompt's role. No accuracy results exist. Blocked: WP02 execution (OPEN-2), WP14 benchmark, WP16 cloud (OPEN-7), WP17. |

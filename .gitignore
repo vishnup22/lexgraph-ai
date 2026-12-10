@@ -1,0 +1,61 @@
+# Python
+__pycache__/
+*.py[cod]
+.venv*/
+.mypy_cache/
+.ruff_cache/
+.pytest_cache/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+dist/
+build/
+*.egg-info/
+
+# Node / frontend
+node_modules/
+.pnpm-store/
+*.tsbuildinfo
+playwright-report/
+test-results/
+coverage/
+.vite/
+
+# Secrets and local configuration: never commit
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p12
+*.pfx
+*.crt
+id_rsa*
+id_ed25519*
+*credentials*.json
+secrets/
+.claude/settings.local.json
+model-routes.json
+
+# Data: raw and derived corpora live in object storage, never in git.
+# Only labelled synthetic fixtures are versioned.
+datasets/*
+!datasets/fixtures/
+datasets/fixtures/*
+!datasets/fixtures/synthetic/
+
+# Local database volumes, dumps and logs
+data/
+volumes/
+*.sqlite
+*.sqlite3
+*.db
+*.dump
+*.log
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
