@@ -194,7 +194,7 @@ Needs: (1) an authorized real corpus (OPEN-2); (2) approved model providers and 
 
 | Id | Decision | Default until decided |
 |---|---|---|
-| OPEN-1 | Initialize a git repository (`main` + `develop`) | **Resolved 2026-12-08**: initialized locally; HEAD is the unborn `develop` branch. Git cannot create `main` and `develop` refs before a first commit; none has been made (approval needed), no remote |
+| OPEN-1 | Initialize a git repository (`main` + `develop`) | **Resolved 2026-12-09**: owner-approved baseline commit `3f8bf90` ("Initial codebase") pushed to the private GitHub repository `vishnup22/lexgraph-ai` as both `develop` and `main`; `main` is the default branch and stays at the baseline until the owner approves synchronization. Work continues on `develop`. The first CI run failed at action setup (unresolvable `setup-uv@v10` tag; pnpm version not read from `services/web/package.json`); the follow-up commit "Fix CI configuration" pins every action to a release commit SHA and fixes the pnpm setup |
 | OPEN-2 | Lift the government-data directive for WP02 | Synthetic fixtures only |
 | OPEN-3 | Orchestration framework | **Decided in code (ADR-0004)**: in-house persistent engine; owner may revisit |
 | OPEN-4 | Graph store | Neo4j behind the `GraphStore` protocol (ADR-0003); replaceable |
