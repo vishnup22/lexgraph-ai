@@ -174,6 +174,7 @@ def _assemble(
             security,
             workflow_definitions(services, policy),
             worker_id=f"api-{os.getpid()}",
+            ceiling=settings.run_budget_ceiling,
         )
     return Container(
         settings=settings,

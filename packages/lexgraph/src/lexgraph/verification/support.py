@@ -1,7 +1,8 @@
 """Deterministic contract for model-cited support: (evidence id, verbatim quotation) pairs.
 
 A pair passes only if the evidence id resolves to stored text *within the evidence scope
-supplied to the model* and the quotation verifies against that exact text. Failures are
+supplied to the model* and the quotation verifies against that exact text, read in the
+context of its whole paragraph (``verification.quotes``). Failures are
 reported per pair with a reason; nothing is repaired or re-targeted to a different passage.
 """
 
@@ -50,11 +51,13 @@ def check_support(
                 )
             )
             continue
-        checks.append(
-            SupportCheck(
-                item.evidence_id,
-                item.quote,
-                verify_quotation(item.quote, reference.accepted[0].text),
-            )
+        span = reference.accepted[0]
+        paragraph = registry.resolve(span.paragraph_id)  # sentence context: whole paragraph
+        match = verify_quotation(
+            item.quote,
+            span.text,
+            paragraph=paragraph.text,
+            offset=span.raw_start - paragraph.raw_start,
         )
+        checks.append(SupportCheck(item.evidence_id, item.quote, match))
     return checks

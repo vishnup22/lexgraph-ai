@@ -6,22 +6,38 @@ Execution guarantees:
   worker resumes from the last persisted step.
 * A step's output, context packages, model-call records and budget are committed in one
   transaction, so a resumed run never sees partial step results.
+* The run's creator is re-authorized (active, same tenant, matter member, may run
+  workflows) before every step, inside steps before every retrieval, evidence load and
+  model call (``StepContext.checkpoint``), and again before a step's output is stored. A
+  revoked run fails without retry and the refusal is audited. A model request already in
+  flight when access is revoked is not recalled (the provider has received it); its result
+  is discarded at the next check and never stored.
+* A run's budget may not exceed the deployment's ceiling (``ceiling``, itself bounded by
+  ``HARD_CEILING``); a larger request is refused, never clamped. A run that asks for no
+  particular budget gets the default budget, capped at the ceiling.
 * Cancellation is checked before every step. A step failure is retried at most
   ``StepSpec.max_attempts`` times; budget exhaustion is never retried.
 """
 
 import uuid
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from datetime import timedelta
 
 from psycopg.types.json import Jsonb
 
-from lexgraph.common.errors import AuthorizationError, BudgetExceededError, InvalidTransitionError
+from lexgraph.common.errors import (
+    AuthorizationError,
+    BudgetExceededError,
+    InvalidTransitionError,
+    PolicyViolationError,
+)
 from lexgraph.gateway.gateway import Budget
 from lexgraph.security.model import Actor, Permission
 from lexgraph.security.store import SecurityRepository, audit
 from lexgraph.workflows.model import (
+    HARD_CEILING,
     TERMINAL,
+    BudgetLimits,
     RunRequest,
     RunStatus,
     StepContext,
@@ -37,6 +53,27 @@ from lexgraph.workflows.store import (
 
 DEFAULT_LEASE = timedelta(minutes=10)
 
+_REVOKED = "run creator is no longer authorized for this matter"
+
+
+def _within(requested: BudgetLimits | None, ceiling: BudgetLimits) -> BudgetLimits:
+    """The run's budget limits: the request's, refused if any exceeds the ceiling."""
+    if requested is None:
+        default = BudgetLimits()
+        return BudgetLimits(
+            max_calls=min(default.max_calls, ceiling.max_calls),
+            max_input_tokens=min(default.max_input_tokens, ceiling.max_input_tokens),
+            max_output_tokens=min(default.max_output_tokens, ceiling.max_output_tokens),
+        )
+    over = [
+        f"{name} {value} > {getattr(ceiling, name)}"
+        for name, value in requested
+        if value > getattr(ceiling, name)
+    ]
+    if over:
+        raise PolicyViolationError(f"requested budget exceeds the deployment limit: {over}")
+    return requested
+
 
 class WorkflowEngine:
     def __init__(
@@ -46,13 +83,14 @@ class WorkflowEngine:
         definitions: Mapping[str, WorkflowDefinition],
         *,
         worker_id: str,
-        lease: timedelta = DEFAULT_LEASE,
+        ceiling: BudgetLimits = HARD_CEILING,
     ) -> None:
+        self._ceiling = ceiling
         self._store = store
         self._security = security
         self._definitions = dict(definitions)
         self._worker = worker_id
-        self._lease = lease
+        self._lease = DEFAULT_LEASE
 
     async def start(self, actor: Actor, request: RunRequest) -> uuid.UUID:
         await self._security.require_matter(actor, request.matter_id, Permission.RUN_WORKFLOW)
@@ -60,7 +98,9 @@ class WorkflowEngine:
         if definition is None:
             raise InvalidTransitionError(f"unknown workflow type {request.workflow_type!r}")
         validated = definition.input_model.model_validate(request.payload)
-        limits = request.limits
+        if definition.admit is not None:
+            definition.admit(validated)
+        limits = _within(request.limits, self._ceiling)
         budget = Budget(limits.max_calls, limits.max_input_tokens, limits.max_output_tokens)
         run_id = uuid.uuid4()
         async with self._store.database.transaction() as conn:
@@ -131,6 +171,8 @@ class WorkflowEngine:
             if run.cancel_requested:
                 await self._store.finish(run, self._worker, RunStatus.CANCELLED)
                 return
+            if not await self._creator_authorized(run):
+                return
             stopped = await self._run_step(run, definition)
             if stopped:
                 return
@@ -139,6 +181,25 @@ class WorkflowEngine:
                 return  # lease lost or run changed under us: stop without writing
             run = renewed
         await self._store.finish(run, self._worker, RunStatus.COMPLETED)
+
+    async def _creator_authorized(self, run: RunRecord) -> bool:
+        if await self._security.may_run(run.created_by, run.tenant_id, run.matter_id):
+            return True
+        await self._deny(run)
+        return False
+
+    async def _deny(self, run: RunRecord) -> None:
+        """Fail the run for revoked access, without retry, and audit the refusal."""
+        who = (run.tenant_id, run.created_by)
+        await self._security.record_denial(who, f"workflow_run:{run.run_id}", _REVOKED)
+        await self._store.finish(run, self._worker, RunStatus.FAILED, _REVOKED)
+
+    def _authorizer(self, run: RunRecord) -> Callable[[], Awaitable[None]]:
+        async def authorize() -> None:
+            if not await self._security.may_run(run.created_by, run.tenant_id, run.matter_id):
+                raise AuthorizationError(_REVOKED)
+
+        return authorize
 
     async def _run_step(self, run: RunRecord, definition: WorkflowDefinition) -> bool:
         """Execute ``run.next_step``. True if the run stopped (gate, failure, lost lease)."""
@@ -152,9 +213,13 @@ class WorkflowEngine:
             input=run.input,
             outputs=await self._store.outputs(run.run_id),
             budget=budget_from(run.budget),
+            authorize=self._authorizer(run),
         )
         try:
             output = await spec.run(ctx)
+        except AuthorizationError:
+            await self._deny(run)
+            return True
         except BudgetExceededError as error:
             await self._store.record_failed_attempt(
                 run, self._worker, f"{spec.name}: {error}", retry=False
@@ -167,6 +232,8 @@ class WorkflowEngine:
             message = f"{spec.name}: {type(error).__name__}: {error}"
             await self._store.record_failed_attempt(run, self._worker, message, retry=retry)
             return True
+        if not await self._creator_authorized(run):
+            return True  # revoked while the step ran: its output is never stored
         result = StepResult(
             index=index,
             name=spec.name,

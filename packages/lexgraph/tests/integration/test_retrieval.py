@@ -76,9 +76,17 @@ async def qdrant() -> AsyncIterator[QdrantVectorIndex]:
         await http.delete(f"collections/{collection}")
 
 
+TITLES = {  # each fixture's own "Matter of" name (LEX-001 F4 compares cited names to it)
+    "B-900001.2": "Example Systems Integration, LLC (SYNTHETIC)",
+    "B-900010": "Placeholder Analytics Corporation (SYNTHETIC)",
+}
+
+
 def _source(make_source: SourceFactory, name: str, key: str, decided: date) -> SourceDocument:
     source = make_source((FIXTURES / name).read_text(encoding="utf-8"), source_key=key)
-    meta = source.metadata.model_copy(update={"docket_numbers": (key,), "decision_date": decided})
+    meta = source.metadata.model_copy(
+        update={"docket_numbers": (key,), "decision_date": decided, "title": TITLES[key]}
+    )
     return source.model_copy(update={"metadata": meta})
 
 

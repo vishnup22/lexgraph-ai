@@ -13,6 +13,13 @@ from typing import Literal
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
+from lexgraph.workflows.model import (
+    MAX_RUN_CALLS,
+    MAX_RUN_INPUT_TOKENS,
+    MAX_RUN_OUTPUT_TOKENS,
+    BudgetLimits,
+)
+
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR"]
 
 _ENV = {
@@ -21,6 +28,9 @@ _ENV = {
     "database_url": "LEXGRAPH_DATABASE_URL",
     "model_routes_path": "LEXGRAPH_MODEL_ROUTES",
     "max_classification": "LEXGRAPH_MAX_CLASSIFICATION",
+    "max_run_calls": "LEXGRAPH_MAX_RUN_CALLS",
+    "max_run_input_tokens": "LEXGRAPH_MAX_RUN_INPUT_TOKENS",
+    "max_run_output_tokens": "LEXGRAPH_MAX_RUN_OUTPUT_TOKENS",
     "run_worker": "LEXGRAPH_RUN_WORKER",
     "secure_cookies": "LEXGRAPH_SECURE_COOKIES",
     "neo4j_uri": "LEXGRAPH_NEO4J_URI",
@@ -51,7 +61,18 @@ class Settings(BaseModel):
     log_level: LogLevel = "INFO"
     database_url: SecretStr | None = None
     model_routes_path: Path | None = None
-    max_classification: int = Field(default=0, ge=0, le=3)  # DataClassification; 0 = PUBLIC
+    # Highest DataClassification (0 = PUBLIC) admitted for brief uploads. The shared corpus
+    # is always PUBLIC-only, whatever this is set to.
+    max_classification: int = Field(default=0, ge=0, le=3)
+    # Deployment ceiling for one workflow run's model budget. A request above it is refused;
+    # the ceiling itself cannot exceed the hard ceiling in ``lexgraph.workflows.model``.
+    max_run_calls: int = Field(default=BudgetLimits().max_calls, ge=1, le=MAX_RUN_CALLS)
+    max_run_input_tokens: int = Field(
+        default=BudgetLimits().max_input_tokens, ge=1, le=MAX_RUN_INPUT_TOKENS
+    )
+    max_run_output_tokens: int = Field(
+        default=BudgetLimits().max_output_tokens, ge=1, le=MAX_RUN_OUTPUT_TOKENS
+    )
     run_worker: bool = False
     secure_cookies: bool = True
     neo4j_uri: str | None = None
@@ -66,6 +87,14 @@ class Settings(BaseModel):
     embeddings_api_key: SecretStr | None = None
     reranker_url: str | None = None
     reranker_model: str | None = None
+
+    @property
+    def run_budget_ceiling(self) -> BudgetLimits:
+        return BudgetLimits(
+            max_calls=self.max_run_calls,
+            max_input_tokens=self.max_run_input_tokens,
+            max_output_tokens=self.max_run_output_tokens,
+        )
 
     @property
     def dense_enabled(self) -> bool:

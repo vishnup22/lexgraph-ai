@@ -20,6 +20,12 @@ from lexgraph.gateway.tools import (
     ToolRegistry,
     ToolSpec,
 )
+from lexgraph.workflows.model import (
+    MAX_RUN_CALLS,
+    MAX_RUN_INPUT_TOKENS,
+    MAX_RUN_OUTPUT_TOKENS,
+    BudgetLimits,
+)
 
 pytestmark = pytest.mark.anyio
 ROUTE = ModelRoute(base_url="https://models.invalid/v1", model_id="m-1", max_attempts=3)
@@ -198,6 +204,24 @@ def test_gateway_rejects_prompts_without_routes() -> None:
     config = GatewayConfig(routes={ModelRole.EVIDENCE_VERIFIER: ROUTE})
     with pytest.raises(ValueError, match="missing for roles: synthesizer"):
         ModelGateway(config, PromptRegistry([TEMPLATE]), ScriptedBackend())
+
+
+@pytest.mark.parametrize(
+    ("field", "ceiling"),
+    [
+        ("max_calls", MAX_RUN_CALLS),
+        ("max_input_tokens", MAX_RUN_INPUT_TOKENS),
+        ("max_output_tokens", MAX_RUN_OUTPUT_TOKENS),
+    ],
+)
+def test_run_budget_requests_have_ceilings(field: str, ceiling: int) -> None:
+    """LEX-001 F14: a run cannot request an unbounded budget; excess is rejected, not clamped."""
+    assert getattr(BudgetLimits.model_validate({field: ceiling}), field) == ceiling
+    for invalid in (ceiling + 1, 10**12, 0, -1):
+        with pytest.raises(ValidationError):
+            BudgetLimits.model_validate({field: invalid})
+    defaults = BudgetLimits()
+    assert getattr(defaults, field) <= ceiling
 
 
 def budget(calls: int = 10) -> Budget:

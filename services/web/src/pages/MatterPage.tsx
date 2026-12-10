@@ -51,12 +51,16 @@ function StartRun({ matterId, onStarted }: { matterId: string; onStarted: () => 
   const [question, setQuestion] = useState("");
   const [title, setTitle] = useState("");
   const [text, setText] = useState("");
-  const [classification, setClassification] = useState(0);
+  // No default: the uploader must declare a classification (the server rejects a missing one).
+  const [classification, setClassification] = useState("");
   const [error, setError] = useState<string | null>(null);
   const submit = (event: SubmitEvent) => {
     event.preventDefault();
     setError(null);
-    const payload = workflow === "research" ? { question } : { title, text, classification };
+    const payload =
+      workflow === "research"
+        ? { question }
+        : { title, text, classification: Number(classification) };
     api.startRun(matterId, workflow, payload).then(
       (run) => {
         onStarted();
@@ -121,12 +125,17 @@ function StartRun({ matterId, onStarted }: { matterId: string; onStarted: () => 
           <label className="text-sm">
             Classification{" "}
             <select
+              aria-label="Classification"
               className="rounded border px-1"
+              required
               value={classification}
               onChange={(e) => {
-                setClassification(Number(e.target.value));
+                setClassification(e.target.value);
               }}
             >
+              <option value="" disabled>
+                Select…
+              </option>
               <option value={0}>Public</option>
               <option value={1}>Internal</option>
               <option value={2}>Confidential</option>

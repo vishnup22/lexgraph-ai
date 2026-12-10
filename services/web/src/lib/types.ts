@@ -60,7 +60,12 @@ export interface RunDetail {
 }
 
 export type AssertionStatus =
-  "supported" | "partially_supported" | "unsupported" | "contradicted" | "unverified";
+  | "supported"
+  | "partially_supported"
+  | "unsupported"
+  | "contradicted"
+  | "unverified"
+  | "integrity_failure"; // cited support failed checks; not a verdict on the claim
 
 export interface QuoteResult {
   evidence_id: string;

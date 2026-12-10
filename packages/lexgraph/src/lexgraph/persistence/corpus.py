@@ -4,16 +4,20 @@
   new acquisition. A different text under an existing version id raises IntegrityError.
 * Exact duplicates (same text under another document id) are recorded, not hidden.
 * Loading a version re-runs every integrity check, so corrupted rows can never be served.
+* The corpus is shared by every tenant, so it holds and serves PUBLIC material only
+  (``SHARED_CORPUS_CLASSIFICATION``) until tenant-aware access to confidential corpus
+  material exists. Storing anything else is refused; reads never return anything else, even
+  rows written before this rule (they are treated as absent).
 """
 
 import json
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from enum import StrEnum
 
 from psycopg.types.json import Jsonb
 
-from lexgraph.common.errors import IntegrityError
+from lexgraph.common.errors import IntegrityError, PolicyViolationError
 from lexgraph.documents.builder import SourceDocument
 from lexgraph.documents.model import (
     DataClassification,
@@ -39,6 +43,12 @@ class StoreOutcome:
     duplicate_of: tuple[str, ...]
 
 
+SHARED_CORPUS_CLASSIFICATION = DataClassification.PUBLIC
+# Each document's most recently stored version (a filter on document_id is pushed down).
+_LATEST = (
+    "(SELECT DISTINCT ON (document_id) document_id, version_id, classification"
+    " FROM document_versions ORDER BY document_id, created_at DESC, version_id)"
+)
 _VERSION_COLUMNS = (
     "version_id, document_id, content_sha256, raw_text, classification, title, tribunal,"
     " jurisdiction, document_type, decision_date, docket_numbers, canonical_citation"
@@ -51,6 +61,11 @@ class CorpusRepository:
 
     async def store_accepted(self, accepted: AcceptedDocument) -> StoreOutcome:
         version = accepted.version
+        if version.classification is not SHARED_CORPUS_CLASSIFICATION:
+            raise PolicyViolationError(
+                f"the shared corpus accepts {SHARED_CORPUS_CLASSIFICATION.name} documents only"
+                f" ({version.classification.name} refused)"
+            )
         async with self._db.transaction() as conn:
             await conn.execute(
                 "INSERT INTO source_documents (document_id, source_system, source_key)"
@@ -109,29 +124,31 @@ class CorpusRepository:
         return versions[0] if versions else None
 
     async def load_versions(self, version_ids: Sequence[str]) -> list[DocumentVersion]:
-        """Load and integrity-check versions; unknown ids are omitted (callers compare)."""
+        """Load and integrity-check versions; unknown or non-public ids are omitted (callers
+        compare)."""
         if not version_ids:
             return []
         async with self._db.transaction() as conn:
             rows = await (
                 await conn.execute(
                     f"SELECT {_VERSION_COLUMNS} FROM document_versions"  # noqa: S608 - constant
-                    " WHERE version_id = ANY(%s) ORDER BY version_id",
-                    (list(version_ids),),
+                    " WHERE version_id = ANY(%s) AND classification = %s ORDER BY version_id",
+                    (list(version_ids), int(SHARED_CORPUS_CLASSIFICATION)),
                 )
             ).fetchall()
+            found = [row["version_id"] for row in rows]
             paragraphs = await (
                 await conn.execute(
                     "SELECT * FROM paragraphs WHERE version_id = ANY(%s)"
                     " ORDER BY version_id, ordinal",
-                    (list(version_ids),),
+                    (found,),
                 )
             ).fetchall()
             acquisitions = await (
                 await conn.execute(
                     "SELECT DISTINCT ON (version_id) * FROM acquisitions"
                     " WHERE version_id = ANY(%s) ORDER BY version_id, acquired_at, acquisition_id",
-                    (list(version_ids),),
+                    (found,),
                 )
             ).fetchall()
         by_version: dict[str, list[Paragraph]] = {}
@@ -150,11 +167,36 @@ class CorpusRepository:
         async with self._db.transaction() as connection:
             rows = await (
                 await connection.execute(
-                    "SELECT DISTINCT ON (document_id) version_id FROM document_versions"
-                    " ORDER BY document_id, created_at DESC, version_id"
+                    f"SELECT version_id FROM {_LATEST} latest"  # noqa: S608 - constant
+                    " WHERE classification = %s ORDER BY version_id",
+                    (int(SHARED_CORPUS_CLASSIFICATION),),
                 )
             ).fetchall()
         return [row["version_id"] for row in rows]
+
+    async def shared_references(
+        self, version_ids: Collection[str], document_ids: Collection[str]
+    ) -> set[str]:
+        """The given ids that the shared corpus may disclose: PUBLIC versions, and documents
+        whose latest version is PUBLIC. Unknown and non-public ids are omitted."""
+        if not version_ids and not document_ids:
+            return set()
+        async with self._db.transaction() as connection:
+            rows = await (
+                await connection.execute(
+                    "SELECT version_id AS id FROM document_versions"  # noqa: S608 - constant
+                    " WHERE version_id = ANY(%s) AND classification = %s"
+                    f" UNION SELECT document_id FROM {_LATEST} latest"
+                    " WHERE document_id = ANY(%s) AND classification = %s",
+                    (
+                        list(version_ids),
+                        int(SHARED_CORPUS_CLASSIFICATION),
+                        list(document_ids),
+                        int(SHARED_CORPUS_CLASSIFICATION),
+                    ),
+                )
+            ).fetchall()
+        return {row["id"] for row in rows}
 
     async def versions_for_docket(self, docket_number: str) -> list[str]:
         """Version ids whose docket numbers include ``docket_number`` (case-insensitive)."""
@@ -162,8 +204,9 @@ class CorpusRepository:
             rows = await (
                 await conn.execute(
                     "SELECT version_id FROM document_versions"
-                    " WHERE upper(%s) = ANY(docket_numbers) ORDER BY version_id",
-                    (docket_number,),
+                    " WHERE upper(%s) = ANY(docket_numbers) AND classification = %s"
+                    " ORDER BY version_id",
+                    (docket_number, int(SHARED_CORPUS_CLASSIFICATION)),
                 )
             ).fetchall()
         return [row["version_id"] for row in rows]

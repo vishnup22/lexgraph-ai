@@ -1,8 +1,10 @@
 """Brief verification workflow: extract assertions from an uploaded document, then check
 each one against the corpus: extract -> verify -> report (gate).
 
-The upload is untrusted. Its classification is enforced by policy before any model sees
-it, and it is never added to the corpus. Each step rebuilds the same content-addressed
+The upload is untrusted. The uploader must declare its classification (there is no
+default: an unlabelled upload is refused, never assumed public). Policy is enforced when the
+run is started, before the upload is persisted, and again before any model sees it. An
+upload is never added to the corpus. Each step rebuilds the same content-addressed
 version from the run input, so evidence ids stay stable across steps and resumes.
 """
 
@@ -30,7 +32,7 @@ class BriefInput(BaseModel):
 
     title: str = Field(min_length=1, max_length=300)
     text: str = Field(min_length=200, max_length=200_000)
-    classification: DataClassification = DataClassification.PUBLIC
+    classification: DataClassification  # required: fail closed, never default to PUBLIC
 
 
 class LocatedAssertion(BaseModel):
@@ -84,9 +86,13 @@ class BriefSteps:
         self._s = services
         self._policy = policy
 
+    def admit(self, brief: BaseModel) -> None:
+        classification = BriefInput.model_validate(brief).classification
+        self._policy.enforce(classification, DataOperation.MODEL_INFERENCE)
+
     def _upload(self, ctx: StepContext) -> tuple[BriefInput, EvidenceSet]:
         brief = BriefInput.model_validate(ctx.input)
-        self._policy.enforce(brief.classification, DataOperation.MODEL_INFERENCE)
+        self.admit(brief)
         return brief, upload_evidence(brief)
 
     async def extract(self, ctx: StepContext) -> Extraction:
@@ -99,6 +105,7 @@ class BriefSteps:
         gateway = self._s.gateway
         prompt = gateway.prompts.render("assertion_extractor", {"document": upload.block()})
         ctx.record(upload.package(prompt, {"upload": "brief"}))
+        await ctx.checkpoint()
         extracted = await gateway.generate(prompt, ExtractedAssertions, ctx.budget)
         located = []
         for item in extracted.assertions:
@@ -123,9 +130,11 @@ class BriefSteps:
         for located in extraction.assertions:
             item = located.assertion
             query = " ".join([item.text, *item.cited_authorities])
+            await ctx.checkpoint()
             passages, _trace = await self._s.retrieval.retrieve(
                 [query], ctx.snapshot_id, MetadataFilter()
             )
+            await ctx.checkpoint()
             evidence = await load_evidence(self._s.corpus, [p.paragraph_id for p in passages])
             text = "\n".join([item.text, *item.cited_authorities])
             claim = Claim(text=text, kind=item.kind.value)
@@ -156,4 +165,5 @@ def brief_workflow(services: AgentServices, policy: ClassificationPolicy) -> Wor
             StepSpec("verify", steps.verify),
             StepSpec("report", steps.report, gate="attorney_review"),
         ],
+        admit=steps.admit,
     )
