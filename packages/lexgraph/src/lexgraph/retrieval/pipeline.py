@@ -224,6 +224,10 @@ class RetrievalPipeline:
 
             runs.extend((RetrievalMethod.CITED_AUTHORITY, cited(q)) for q in queries)
         tenant = search.tenant_id
+        if self._config.ontology_hop and tenant is None:
+            # Interpretations are per tenant: a search without one cannot use them. Said,
+            # never skipped silently (the method was requested).
+            search.trace.failures[RetrievalMethod.ONTOLOGY] = "not run: no tenant scope"
         if self._config.ontology_hop and seeds and tenant is not None:
             sid, flt = search.snapshot_id, search.flt
             runs.append(

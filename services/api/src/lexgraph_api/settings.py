@@ -45,6 +45,7 @@ _ENV = {
     "embeddings_api_key": "LEXGRAPH_EMBEDDINGS_API_KEY",
     "reranker_url": "LEXGRAPH_RERANKER_URL",
     "reranker_model": "LEXGRAPH_RERANKER_MODEL",
+    "retrieval_config_path": "LEXGRAPH_RETRIEVAL_CONFIG",
 }
 
 
@@ -87,6 +88,7 @@ class Settings(BaseModel):
     embeddings_api_key: SecretStr | None = None
     reranker_url: str | None = None
     reranker_model: str | None = None
+    retrieval_config_path: Path | None = None  # JSON retrieval policy (LEX-005)
 
     @property
     def run_budget_ceiling(self) -> BudgetLimits:

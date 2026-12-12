@@ -1,0 +1,7 @@
+{
+  "final_k": 20,
+  "candidates_per_method": 50,
+  "context_window": 1,
+  "ontology_hop": true,
+  "method_weights": {"lexical": 1.0, "citation": 1.5, "ontology": 0.5}
+}

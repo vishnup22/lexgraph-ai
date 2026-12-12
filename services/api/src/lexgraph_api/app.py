@@ -31,6 +31,7 @@ from lexgraph_api import (
     routes_context,
     routes_corpus,
     routes_matters,
+    routes_mcp,
     routes_ontology,
 )
 from lexgraph_api.container import Container, build_container, run_worker
@@ -121,7 +122,14 @@ def create_app(
         openapi_url=None if is_production else "/openapi.json",
     )
     app.add_middleware(CorrelationIdMiddleware)
-    for module in (routes_auth, routes_matters, routes_corpus, routes_ontology, routes_context):
+    for module in (
+        routes_auth,
+        routes_matters,
+        routes_corpus,
+        routes_ontology,
+        routes_context,
+        routes_mcp,
+    ):
         app.include_router(module.router)
 
     @app.exception_handler(LexGraphError)

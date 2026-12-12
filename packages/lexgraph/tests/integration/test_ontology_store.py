@@ -322,6 +322,9 @@ async def test_ontology_hop_follows_approved_shared_issues_only(
     )
     assert RetrievalMethod.ONTOLOGY in trace.methods_requested
     assert not trace.degraded
+    # LEX-005 review regression: without a tenant the hop cannot run, and the trace says so.
+    _passages, untenanted = await pipeline.retrieve(["evaluation"], snapshot_id, any_filter)
+    assert untenanted.failures[RetrievalMethod.ONTOLOGY] == "not run: no tenant scope"
 
 
 def _paragraph(evidence_id: str) -> str:

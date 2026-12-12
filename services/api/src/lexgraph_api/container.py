@@ -2,9 +2,11 @@
 
 import asyncio
 import contextlib
+import json
 import logging
 import os
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import httpx2 as httpx
 
@@ -27,6 +29,7 @@ from lexgraph.retrieval.pipeline import RetrievalBackends, RetrievalConfig, Retr
 from lexgraph.retrieval.postgres import PostgresRetrieval
 from lexgraph.retrieval.rerank import HttpReranker
 from lexgraph.security.store import SecurityRepository
+from lexgraph.security.tokens import TokenStore
 from lexgraph.workflows.approvals import ApprovalService
 from lexgraph.workflows.engine import WorkflowEngine
 from lexgraph.workflows.store import WorkflowStore
@@ -47,6 +50,7 @@ class Container:
     approvals: ApprovalService
     context: MatterContextStore
     conversations: ConversationStore
+    tokens: TokenStore
     policy: ClassificationPolicy
     search: RetrievalPipeline
     engine: WorkflowEngine | None
@@ -114,12 +118,20 @@ def _backends(
     return backends
 
 
-def _config(backends: RetrievalBackends) -> RetrievalConfig:
-    return RetrievalConfig(
+def _config(backends: RetrievalBackends, path: Path | None) -> RetrievalConfig:
+    """Defaults follow the configured backends; an optional JSON policy file overrides them
+    (validated here for keys and ranges, and by the pipeline for methods without a backend)."""
+    base = RetrievalConfig(
         dense=backends.vectors is not None,
         rerank=backends.reranker is not None,
         graph_expansion=backends.graph is not None,
     )
+    if path is None:
+        return base
+    overrides = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(overrides, dict):
+        raise ValueError(f"{path}: the retrieval policy must be a JSON object")
+    return RetrievalConfig.model_validate({**base.model_dump(), **overrides})
 
 
 async def build_container(settings: Settings, chat: ChatBackend | None = None) -> Container:
@@ -157,7 +169,7 @@ def _assemble(
     chat: ChatBackend | None,
 ) -> Container:
     backends = _backends(settings, database, clients, graph)
-    search = RetrievalPipeline(backends, _config(backends))
+    search = RetrievalPipeline(backends, _config(backends, settings.retrieval_config_path))
     policy = ClassificationPolicy(
         max_classification=DataClassification(settings.max_classification)
     )
@@ -190,6 +202,7 @@ def _assemble(
         approvals=ApprovalService(database, security),
         context=MatterContextStore(database, security),
         conversations=ConversationStore(database, security),
+        tokens=TokenStore(database, security),
         policy=policy,
         search=search,
         engine=engine,

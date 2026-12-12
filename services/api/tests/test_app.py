@@ -1,6 +1,7 @@
 import json
 import logging
 import sys
+from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
@@ -15,7 +16,10 @@ from lexgraph.common.errors import (
     LexGraphError,
     PolicyViolationError,
 )
+from lexgraph.retrieval.pipeline import RetrievalBackends, RetrievalPipeline
+from lexgraph.retrieval.postgres import PostgresRetrieval
 from lexgraph_api.app import _status_for, create_app
+from lexgraph_api.container import _config
 from lexgraph_api.deps import RateLimiter
 from lexgraph_api.observability import CORRELATION_HEADER, JsonFormatter, correlation_id_var
 from lexgraph_api.settings import Environment, Settings
@@ -147,3 +151,32 @@ class TestRateLimiter:
 )
 def test_domain_errors_map_to_http_status(error: LexGraphError, code: int) -> None:
     assert _status_for(error) == code
+
+
+def test_retrieval_policy_file_overrides_and_is_validated(tmp_path: Path) -> None:
+    """LEX-005: switching retrieval policy is a configuration change, validated at startup."""
+    backends = RetrievalBackends(PostgresRetrieval(None))  # type: ignore[arg-type]
+    assert _config(backends, None).dense is False  # defaults follow the backends
+    policy = tmp_path / "retrieval.json"
+    policy.write_text('{"final_k": 12, "method_weights": {"lexical": 2}}', encoding="utf-8")
+    config = _config(backends, policy)
+    assert (config.final_k, config.method_weights) == (12, {"lexical": 2.0})
+    policy.write_text('{"dense": true}', encoding="utf-8")  # no vector backend: refused
+    with pytest.raises(ValueError, match="no backend"):
+        RetrievalPipeline(backends, _config(backends, policy))
+    policy.write_text('{"cited_authority": true}', encoding="utf-8")  # PostgreSQL only
+    assert RetrievalPipeline(backends, _config(backends, policy))
+    for bad, message in [
+        ('{"final_k": 0}', "greater than or equal"),
+        ('{"unknown": 1}', "Extra inputs"),
+        ("[1]", "JSON object"),
+    ]:
+        policy.write_text(bad, encoding="utf-8")
+        with pytest.raises(ValueError, match=message):
+            _config(backends, policy)
+
+
+def test_example_retrieval_policy_is_valid() -> None:
+    example = Path(__file__).resolve().parents[3] / "docs" / "retrieval-policy.example.json"
+    config = _config(RetrievalBackends(PostgresRetrieval(None)), example)  # type: ignore[arg-type]
+    assert config.ontology_hop is True
