@@ -25,6 +25,7 @@ from lexgraph.gateway.config import GatewayConfig, ModelRole, ModelRoute
 from lexgraph.gateway.gateway import ModelGateway
 from lexgraph.gateway.prompts import PromptRegistry
 from lexgraph.ingestion.pipeline import AcceptedDocument, normalize_source
+from lexgraph.ontology.repository import ItemQuery, OntologyRepository
 from lexgraph.persistence.corpus import CorpusRepository
 from lexgraph.persistence.database import Database
 from lexgraph.persistence.snapshots import SnapshotRepository
@@ -55,6 +56,65 @@ def _sentence(text: str) -> str:
     return re.split(r"(?<=[.?!])\s+(?=[A-Z])", text, maxsplit=1)[0]
 
 
+def _relations(blocks: list[tuple[str, str]]) -> dict[str, object]:
+    """MOCK ontology extraction. Valid: a holding (proposed twice, from two passages: one item
+    with both quotations), its issue, and the same argument made by two parties (two items).
+    Rejected by deterministic checks: an argument naming no party; a fabricated quotation."""
+    evidence_id, text = next((b for b in blocks if "documented" in b[1]), blocks[0])
+    quote = [{"evidence_id": evidence_id, "quote": _sentence(text)}]
+    other_id, other_text = next((b for b in blocks if b[0] != evidence_id), blocks[0])
+    holding = "The evaluation record must document the agency's judgments."
+    argument = {
+        "relation": "ARGUES",
+        "source_type": "Decision",
+        "target_type": "Argument",
+        "target_label": "The evaluation was unreasonable.",
+        "support": quote,
+    }
+    return {
+        "relations": [
+            {
+                "relation": "HAS_HOLDING",
+                "source_type": "Decision",
+                "target_type": "Holding",
+                "target_label": holding.upper(),  # same holding, differently cased
+                "support": [{"evidence_id": other_id, "quote": _sentence(other_text)}],
+            },
+            {**argument, "party": "protester"},
+            {**argument, "party": "intervenor"},
+            {
+                "relation": "HAS_HOLDING",
+                "source_type": "Decision",
+                "target_type": "Holding",
+                "target_label": holding,
+                "support": quote,
+            },
+            {
+                "relation": "ADDRESSES",
+                "source_type": "Holding",
+                "source_label": holding,
+                "target_type": "LegalIssue",
+                "target_label": "Adequacy of evaluation documentation",
+                "support": quote,
+            },
+            {
+                "relation": "ARGUES",
+                "source_type": "Decision",
+                "target_type": "Argument",
+                "target_label": "The record is inadequate.",
+                "support": quote,
+            },
+            {
+                "relation": "HAS_OUTCOME",
+                "source_type": "Decision",
+                "target_type": "Outcome",
+                "target_label": "Protest sustained",
+                "support": [{"evidence_id": evidence_id, "quote": FABRICATED}],
+            },
+        ]
+    }
+
+
 class RuleBasedModel:
     """MOCK chat backend (see module docstring)."""
 
@@ -76,6 +136,8 @@ class RuleBasedModel:
             role, body = "synthesizer", self._findings(blocks)
         elif "independent verifier" in system:
             role, body = "verifier", self._judgment(user, blocks)
+        elif "You extract interpretive legal relations" in system:
+            role, body = "ontology_extractor", _relations(blocks)
         elif "opposing counsel" in system:
             role, body = (
                 "opposing",
@@ -343,3 +405,100 @@ async def test_revoked_creator_stops_before_retrieval_and_inference(
         "target": f"workflow_run:{run_id}",
     }
     assert await WorkflowStore(database).outputs(run_id) == {}
+
+
+async def test_ontology_extraction_stores_only_verified_provisional_relations(
+    setup: tuple[WorkflowEngine, Actor, uuid.UUID, int, RuleBasedModel],
+) -> None:
+    """LEX-003: machine-extracted relations are stored only if every quotation verifies and
+    the schema admits them; they start unreviewed (provisional). MOCK model."""
+    engine, actor, matter, snapshot_id, model = setup
+    database = engine._store.database
+    versions = await SnapshotRepository(database).version_ids(snapshot_id)
+    beta = next(v for v in versions if "b-900010" in v)
+
+    async def extract(version_id: str) -> uuid.UUID:
+        return await engine.start(
+            actor,
+            RunRequest(
+                matter_id=matter,
+                workflow_type="ontology_extraction",
+                snapshot_id=snapshot_id,
+                payload={"version_id": version_id},
+            ),
+        )
+
+    run_id = await extract(beta)
+    assert await engine.run_next() == run_id
+    run = await engine.get_run(actor, run_id)
+    assert run.status is RunStatus.COMPLETED, run.error
+    stored = (await WorkflowStore(database).outputs(run_id))["store"]
+    # HAS_HOLDING (two proposals, one item), ADDRESSES, ARGUES by two parties.
+    assert len(stored["edge_ids"]) == 4
+    assert stored["rejected"] == 2  # ARGUES without a party; a fabricated quotation
+    assert (stored["already_stored"], stored["partial"]) == (0, False)
+    assert "provisional" in stored["note"]
+    assert model.calls == ["ontology_extractor"]
+
+    items = (
+        await OntologyRepository(database).items(actor.tenant_id, snapshot_id, ItemQuery())
+    ).items
+    assert sorted(i.relation.value for i in items) == [
+        "ADDRESSES",
+        "ARGUES",
+        "ARGUES",
+        "HAS_HOLDING",
+    ]
+    assert {i.party for i in items if i.relation.value == "ARGUES"} == {"protester", "intervenor"}
+    assert all(i.provisional and i.review_status.value == "unreviewed" for i in items)
+    assert all(i.method == "machine_extracted" and i.model_id == "mock-a" for i in items)
+    assert all(i.prompt_version == "ontology_extractor@1" for i in items)
+    holding = next(i for i in items if i.relation.value == "HAS_HOLDING")
+    assert len(holding.quotes) == 2  # both passages' quotations, one item
+    assert holding.source_label == "Example Systems Integration, LLC (SYNTHETIC)"  # stored title
+    assert holding.applies_from == date(2025, 6, 9)  # the decision date
+
+    # Re-running stores nothing new: same identities, reported as already stored.
+    rerun = await extract(beta)
+    await engine.run_next()
+    again = (await WorkflowStore(database).outputs(rerun))["store"]
+    assert sorted(again["edge_ids"]) == sorted(stored["edge_ids"])
+    assert again["already_stored"] == 4
+    page = await OntologyRepository(database).items(actor.tenant_id, snapshot_id, ItemQuery())
+    assert len(page.items) == 4
+
+    # A version outside the run's snapshot is refused before any model call.
+    outside = await extract("synthetic:b-999999@0000000000000000")
+    calls = len(model.calls)
+    await engine.run_next()
+    await engine.run_next()  # bounded retry, then failed
+    failed = await engine.get_run(actor, outside)
+    assert failed.status is RunStatus.FAILED
+    assert "not a shared-corpus version of this snapshot" in (failed.error or "")
+    assert len(model.calls) == calls
+
+
+async def test_ontology_extraction_reports_paragraphs_it_could_not_show(
+    setup: tuple[WorkflowEngine, Actor, uuid.UUID, int, RuleBasedModel],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """LEX-003 review regression: paragraphs omitted from a batch for size were counted as
+    examined, so a partial extraction was reported as complete."""
+    engine, actor, matter, snapshot_id, _model = setup
+    monkeypatch.setattr("lexgraph.agents.evidence.MAX_EVIDENCE_CHARS", 600)
+    versions = await SnapshotRepository(engine._store.database).version_ids(snapshot_id)
+    beta = next(v for v in versions if "b-900010" in v)
+    run_id = await engine.start(
+        actor,
+        RunRequest(
+            matter_id=matter,
+            workflow_type="ontology_extraction",
+            snapshot_id=snapshot_id,
+            payload={"version_id": beta},
+        ),
+    )
+    await engine.run_next()
+    stored = (await WorkflowStore(engine._store.database).outputs(run_id))["store"]
+    assert stored["partial"] is True
+    assert 0 < stored["paragraphs_examined"] < stored["paragraphs_total"]
+    assert "PARTIAL" in stored["note"]

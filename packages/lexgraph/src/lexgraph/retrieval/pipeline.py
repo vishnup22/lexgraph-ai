@@ -59,6 +59,7 @@ class RetrievalConfig(BaseModel):
     rerank: bool = False
     graph_expansion: bool = False
     cited_authority: bool = False
+    ontology_hop: bool = False  # needs the caller's tenant (approved interpretations only)
     candidates_per_method: int = Field(default=50, ge=1, le=500)
     rerank_depth: int = Field(default=50, ge=1, le=200)
     expansion_seeds: int = Field(default=5, ge=1, le=50)
@@ -88,6 +89,7 @@ class _Search:
     flt: MetadataFilter
     trace: RetrievalTrace
     eligible_versions: list[str]
+    tenant_id: str | None = None  # whose approved interpretations the ontology hop may use
     examined: set[str] = field(default_factory=set)  # hit ids already loaded and checked
 
 
@@ -120,7 +122,11 @@ class RetrievalPipeline:
         return self._b
 
     async def retrieve(
-        self, queries: Sequence[str], snapshot_id: int, flt: MetadataFilter
+        self,
+        queries: Sequence[str],
+        snapshot_id: int,
+        flt: MetadataFilter,
+        tenant_id: str | None = None,
     ) -> tuple[list[Passage], RetrievalTrace]:
         """Scope, search, load, expand, fuse, deduplicate, rerank, cut, add context.
 
@@ -133,7 +139,7 @@ class RetrievalPipeline:
         )
         eligible, trace.coverage.snapshot_versions = await self._b.postgres.scope(snapshot_id, flt)
         trace.coverage.eligible_versions = len(eligible)
-        search = _Search(snapshot_id, flt, trace, eligible)
+        search = _Search(snapshot_id, flt, trace, eligible, tenant_id)
         rankings: list[list[Hit]] = []
         for query in queries:
             rankings.extend(await self._first_stage(query, search))
@@ -165,6 +171,7 @@ class RetrievalPipeline:
             (c.dense, RetrievalMethod.DENSE),
             (c.graph_expansion, RetrievalMethod.GRAPH),
             (c.cited_authority, RetrievalMethod.CITED_AUTHORITY),
+            (c.ontology_hop, RetrievalMethod.ONTOLOGY),
             (c.rerank, RetrievalMethod.RERANK),
         ]
         return [method for enabled, method in flags if enabled]
@@ -216,6 +223,12 @@ class RetrievalPipeline:
                 return lambda: pg.cited_authority(seeds, query, search.snapshot_id, search.flt, k)
 
             runs.extend((RetrievalMethod.CITED_AUTHORITY, cited(q)) for q in queries)
+        tenant = search.tenant_id
+        if self._config.ontology_hop and seeds and tenant is not None:
+            sid, flt = search.snapshot_id, search.flt
+            runs.append(
+                (RetrievalMethod.ONTOLOGY, lambda: pg.ontology_hop(seeds, tenant, sid, flt, k))
+            )
         search.trace.coverage.hops_run = int(bool(runs))
         return [await self._guard(search.trace, method, run) for method, run in runs]
 

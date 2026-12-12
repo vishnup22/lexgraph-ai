@@ -138,7 +138,7 @@ class BriefSteps:
             query = " ".join([item.text, *item.cited_authorities])
             await ctx.checkpoint()
             passages, trace = await self._s.retrieval.retrieve(
-                [query], ctx.snapshot_id, MetadataFilter()
+                [query], ctx.snapshot_id, MetadataFilter(), ctx.tenant_id
             )
             coverage = _merge(coverage, trace.coverage)
             returned |= {p.paragraph_id for p in passages}

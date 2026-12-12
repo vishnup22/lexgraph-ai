@@ -31,6 +31,10 @@ class NodeType(StrEnum):
     HOLDING = "Holding"
     ARGUMENT = "Argument"
     MATERIAL_FACT = "MaterialFact"
+    CLAIM = "Claim"  # a protest ground or claim a party raised
+    PROPOSITION = "Proposition"  # a statement of law the tribunal stated
+    OUTCOME = "Outcome"  # sustained, denied, dismissed, ... (as the decision states it)
+    REMEDY = "Remedy"  # corrective action or relief the tribunal recommended or ordered
 
 
 class RelationType(StrEnum):
@@ -42,6 +46,11 @@ class RelationType(StrEnum):
     ADDRESSES = "ADDRESSES"
     INTERPRETS = "INTERPRETS"
     HAS_MATERIAL_FACT = "HAS_MATERIAL_FACT"
+    RAISES_CLAIM = "RAISES_CLAIM"
+    RESOLVES = "RESOLVES"
+    STATES_PROPOSITION = "STATES_PROPOSITION"
+    HAS_OUTCOME = "HAS_OUTCOME"
+    ORDERS_REMEDY = "ORDERS_REMEDY"
 
 
 class ExtractionMethod(StrEnum):
@@ -130,7 +139,45 @@ RELATIONS: dict[RelationType, RelationSpec] = {
         methods=_INTERPRETIVE,
         requires_evidence=True,
     ),
+    RelationType.RAISES_CLAIM: RelationSpec(
+        meaning="a named party raised this claim or protest ground (not a finding)",
+        sources=frozenset({_D}),
+        targets=frozenset({NodeType.CLAIM}),
+        methods=_INTERPRETIVE,
+        requires_evidence=True,
+    ),
+    RelationType.RESOLVES: RelationSpec(
+        meaning="the holding decides the claim",
+        sources=frozenset({NodeType.HOLDING}),
+        targets=frozenset({NodeType.CLAIM}),
+        methods=_INTERPRETIVE,
+        requires_evidence=True,
+    ),
+    RelationType.STATES_PROPOSITION: RelationSpec(
+        meaning="the tribunal states this proposition of law in its own voice",
+        sources=frozenset({_D}),
+        targets=frozenset({NodeType.PROPOSITION}),
+        methods=_INTERPRETIVE,
+        requires_evidence=True,
+    ),
+    RelationType.HAS_OUTCOME: RelationSpec(
+        meaning="the decision's disposition, as the decision states it",
+        sources=frozenset({_D}),
+        targets=frozenset({NodeType.OUTCOME}),
+        methods=_INTERPRETIVE,
+        requires_evidence=True,
+    ),
+    RelationType.ORDERS_REMEDY: RelationSpec(
+        meaning="the tribunal recommended or ordered this corrective action or relief",
+        sources=frozenset({_D}),
+        targets=frozenset({NodeType.REMEDY}),
+        methods=_INTERPRETIVE,
+        requires_evidence=True,
+    ),
 }
+
+# Relations that record what a party said; they must name the party and are never findings.
+PARTY_RELATIONS = frozenset({RelationType.ARGUES, RelationType.RAISES_CLAIM})
 
 
 class Node(BaseModel):
@@ -186,8 +233,10 @@ def validate_edge(edge: Edge) -> None:
         raise ValueError(f"{edge.relation} cannot connect {edge.source_type} to {edge.target_type}")
     if spec.requires_evidence and not edge.provenance.evidence_ids:
         raise ValueError(f"{edge.relation} requires evidence ids")
-    if edge.relation is RelationType.ARGUES and not edge.party:
-        raise ValueError("ARGUES edges must name the party")
+    if edge.relation in PARTY_RELATIONS and not edge.party:
+        raise ValueError(f"{edge.relation} edges must name the party")
+    if edge.relation not in PARTY_RELATIONS and edge.party:
+        raise ValueError(f"{edge.relation} is not a party relation and cannot name a party")
     _validate_provenance(spec, edge.relation, edge.provenance)
 
 

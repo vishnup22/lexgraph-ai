@@ -19,6 +19,7 @@ class RetrievalMethod(StrEnum):
     DENSE = "dense"
     GRAPH = "graph"
     CITED_AUTHORITY = "cited_authority"  # multi-hop: paragraphs of decisions the hits cite
+    ONTOLOGY = "ontology"  # multi-hop: evidence of approved items sharing a legal issue
     RERANK = "rerank"
 
 

@@ -26,7 +26,7 @@ from lexgraph.common.errors import (
     PolicyViolationError,
 )
 from lexgraph.security.model import Actor
-from lexgraph_api import routes_auth, routes_corpus, routes_matters
+from lexgraph_api import routes_auth, routes_corpus, routes_matters, routes_ontology
 from lexgraph_api.container import Container, build_container, run_worker
 from lexgraph_api.observability import CorrelationIdMiddleware, configure_logging
 from lexgraph_api.settings import Environment, Settings
@@ -115,7 +115,7 @@ def create_app(
         openapi_url=None if is_production else "/openapi.json",
     )
     app.add_middleware(CorrelationIdMiddleware)
-    for module in (routes_auth, routes_matters, routes_corpus):
+    for module in (routes_auth, routes_matters, routes_corpus, routes_ontology):
         app.include_router(module.router)
 
     @app.exception_handler(LexGraphError)

@@ -160,6 +160,42 @@ class PostgresRetrieval:
             for i, r in enumerate(rows, start=1)
         ]
 
+    async def ontology_hop(
+        self, seeds: Sequence[str], tenant_id: str, snapshot_id: int, flt: MetadataFilter, k: int
+    ) -> list[Hit]:
+        """One hop through the tenant's *approved* interpretations: paragraphs evidencing
+        approved items that address a legal issue which an approved item evidenced by a
+        seed also addresses. Ranked by the number of shared issues. Unreviewed and rejected
+        items are never followed (LEX-003)."""
+        if not seeds:
+            return []
+        where, params = _filter_sql(flt)
+        statement = sql.SQL(
+            "WITH issues AS (SELECT DISTINCT a.target_key FROM ontology_edges a"
+            " WHERE a.tenant_id = %s AND a.relation = 'ADDRESSES'"
+            " AND a.review_status = 'approved' AND a.paragraph_ids && %s::text[]),"
+            " related AS (SELECT unnest(b.paragraph_ids) AS pid, b.target_key"
+            " FROM ontology_edges b JOIN issues i ON i.target_key = b.target_key"
+            " WHERE b.tenant_id = %s AND b.relation = 'ADDRESSES'"
+            " AND b.review_status = 'approved')"
+            " SELECT p.paragraph_id, count(DISTINCT r.target_key) AS shared{join}"
+            " JOIN related r ON r.pid = p.paragraph_id"
+            " WHERE p.paragraph_id <> ALL(%s) AND {where}"
+            " GROUP BY p.paragraph_id ORDER BY shared DESC, p.paragraph_id LIMIT %s"
+        ).format(join=_SNAPSHOT_JOIN, where=where)
+        values = [tenant_id, list(seeds), tenant_id, snapshot_id, list(seeds), *params, k]
+        async with self._db.transaction() as conn:
+            rows = await (await conn.execute(statement, values)).fetchall()
+        return [
+            Hit(
+                paragraph_id=r["paragraph_id"],
+                method=RetrievalMethod.ONTOLOGY,
+                rank=i,
+                score=float(r["shared"]),
+            )
+            for i, r in enumerate(rows, start=1)
+        ]
+
     async def scope(self, snapshot_id: int, flt: MetadataFilter) -> tuple[list[str], int]:
         """Versions the filter admits in the snapshot, and the snapshot's PUBLIC version
         count (paragraph kinds are not a version property and are applied per paragraph)."""

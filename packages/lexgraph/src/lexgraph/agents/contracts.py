@@ -5,6 +5,7 @@ from enum import StrEnum
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from lexgraph.ontology.schema import NodeType, RelationType
 from lexgraph.verification.support import SupportingQuote
 
 _Text = Field(min_length=1, max_length=2000)
@@ -79,3 +80,19 @@ class ExtractedAssertion(_Contract):
 
 class ExtractedAssertions(_Contract):
     assertions: list[ExtractedAssertion] = Field(max_length=30)
+
+
+class ProposedRelation(_Contract):
+    """One interpretive relation proposed by the ontology extractor (provisional)."""
+
+    relation: RelationType
+    source_type: NodeType
+    source_label: str | None = Field(default=None, max_length=2000)
+    target_type: NodeType
+    target_label: str = _Text
+    party: str | None = Field(default=None, min_length=1, max_length=100)
+    support: list[SupportingQuote] = Field(min_length=1, max_length=3)
+
+
+class OntologyExtraction(_Contract):
+    relations: list[ProposedRelation] = Field(max_length=40)

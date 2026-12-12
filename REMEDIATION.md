@@ -56,7 +56,7 @@ Target phases refer to the LEX roadmap in `PHASES.md` (owner-defined 2026-12-12)
 | Graph neighbor filtering happens after the store's page limit, so inaccessible legacy data can consume the candidate budget (API view and co-citation expansion). | LEX-002 — implemented, pending review (see below) |
 | Coverage notes and search traces count snapshot versions and dense hits that are not PUBLIC; non-public paragraphs can seed co-citation expansion (their text is never returned); `sync_graph`/`sync_vectors` report skipped non-public versions as missing. | LEX-002 — implemented, pending review |
 | Legacy non-public graph and vector entries are withheld at read time but not purged. | LEX-002 — implemented, pending review (graph: only documents with no PUBLIC version) |
-| Interpretive graph nodes (issues, holdings, arguments, facts) have no per-node document attribution, so they are withheld entirely; the deterministic graph writer overwrites a cited Decision node's title with the citing text. | LEX-003 |
+| Interpretive graph nodes (issues, holdings, arguments, facts) have no per-node document attribution, so they are withheld entirely; the deterministic graph writer overwrites a cited Decision node's title with the citing text. | LEX-003 — resolved (see LEX-003 below) |
 | Qualification flagging (TRUNCATED) uses a fixed English list and a simple sentence splitter; a qualification in another sentence is not considered; a missed flag proves nothing. | LEX-011 (WP14 benchmark; blocked on attorney labels) |
 | `MIN_SUPPORT_WORDS` (8) is a fixed threshold that limits but cannot measure evidential sufficiency. | LEX-011 (WP14) |
 | Case-name heuristics: a longer name beginning with a lead word ("The …") is read as the shorter name; prose such as "GAO sustained Acme Corp., B-…" is NAME_AMBIGUOUS (false positive). | LEX-011 (WP14) |
@@ -123,3 +123,35 @@ reported as limited even if nothing followed (conservative).
 | The cited-authority hop follows GAO docket citations only, one hop, and reuses the same queries. | LEX-006 (agentic research loop decides further hops) |
 | No learned sparse retrieval: PostgreSQL full-text search is the sparse lexical method. A learned sparse model (e.g. SPLADE) would need an unapproved model download and is not justified without evaluation data. | LEX-011 (WP14) |
 | Fusion weights, context window and the hop are configurable but default off. Their accuracy effect is unmeasured, because there is no authorized corpus or attorney-labelled relevance set. | LEX-011 (WP14; OPEN-2) |
+
+## LEX-003 — semantic legal ontology
+
+| Item | Change | Tests |
+|---|---|---|
+| Schema | New node types `Claim`, `Proposition`, `Outcome`, `Remedy`; relations `RAISES_CLAIM` (party), `RESOLVES`, `STATES_PROPOSITION`, `HAS_OUTCOME`, `ORDERS_REMEDY`. Only party relations may name a party, and they must. | `test_ontology_interpretation.py` |
+| Interpretive store (ADR-0007) | PostgreSQL, tenant-scoped, attributed to the evidencing version; visible only in its snapshot and when PUBLIC; content immutable (trigger); attorney review bound to the content hash and audited. Resolves the LEX-001 attribution limitation for new interpretations. | `integration/test_ontology_store.py`; `services/api/tests/test_api_live.py::test_ontology_items_and_attorney_review` |
+| Entity resolution | Deterministic keys from type and normalized label (version-pinned except `LegalIssue`); no fuzzy matching. `INTERPRETS` targets resolve to exactly one regulation or statute citation key. | unit tests above |
+| Extraction workflow | `ontology_extraction`: batches of 15 paragraphs (≤ 120, else PARTIAL), every quotation verified verbatim, schema-validated, stored unreviewed; rejections reported with reasons; idempotent. | `integration/test_agents.py::test_ontology_extraction_stores_only_verified_provisional_relations` (MOCK model) |
+| Retrieval | Optional `ontology` hop: evidence of the tenant's *approved* items on a shared legal issue; snapshot, PUBLIC and filters apply; off by default. | `integration/test_ontology_store.py::test_ontology_hop_follows_approved_shared_issues_only` |
+| Graph title regression | A citing document no longer overwrites a cited Decision node's title (cited nodes are created, never updated, by a citing document). | `integration/test_graph_store.py::test_a_citing_document_never_overwrites_the_cited_decision_title` |
+
+### LEX-003 independent review (fixed before merge)
+
+| Finding | Fix | Regression test |
+|---|---|---|
+| Paragraphs dropped from a batch for size counted as examined; a partial run was reported complete. | Only paragraphs shown to the model count; the run says PARTIAL. | `test_ontology_extraction_reports_paragraphs_it_could_not_show` |
+| Item identity included evidence: the same holding quoted twice was stored twice. | Identity is (source, relation, target, party); quotations are merged within a run. | `test_one_interpretation_is_stored_once_whatever_its_evidence` |
+| Identity excluded the party: one party's argument silently replaced another's. | Party is part of the identity. | same test; extraction test (two parties) |
+| After a committed review, the re-read could raise (StopIteration → HTTP 500) past 500 items. | Re-read the single item by id. | covered by review tests |
+| The immutability trigger missed provenance columns and the paragraph index. | Trigger compares the whole row minus review columns. | `test_item_content_is_immutable` |
+| Item listing truncated at its limit without saying so. | `offset` paging and a `truncated` flag (API and repository). | `test_listing_pages_and_reports_truncation` |
+
+### LEX-003 limitations
+
+| Limitation | Target phase |
+|---|---|
+| Extraction quality on real decisions is NOT YET MEASURED (MOCK model only). | LEX-011 (needs OPEN-2, OPEN-6) |
+| Equivalent issues worded differently stay separate; no human merge tool yet. Approved interpretations are not carried forward to a new version of a decision. | LEX-008 (review tooling) |
+| Interpretive nodes written to Neo4j before LEX-003 remain withheld; interpretations are not projected to the graph (SQL traversal only). | Revisit with LEX-011 evaluation |
+| Regulation effective dates are not modelled (no regulation corpus). | BLOCKED (OPEN-2) |
+| The repository mixes LF and CRLF line endings (46 files CRLF from earlier sessions); no `.gitattributes`. | LEX-012 |

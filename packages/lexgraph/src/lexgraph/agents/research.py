@@ -107,7 +107,7 @@ class ResearchSteps:
         queries = [request.question, *ctx.output("plan", ResearchPlan).queries]
         await ctx.checkpoint()
         passages, trace = await self._s.retrieval.retrieve(
-            queries, ctx.snapshot_id, request.filters
+            queries, ctx.snapshot_id, request.filters, ctx.tenant_id
         )
         return Retrieved(paragraph_ids=[p.paragraph_id for p in passages], trace=trace)
 
