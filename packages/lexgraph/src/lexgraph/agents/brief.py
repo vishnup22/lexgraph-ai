@@ -19,9 +19,8 @@ from lexgraph.agents.verify import AssertionVerifier, Claim, VerifiedAssertion
 from lexgraph.common.hashing import sha256_text
 from lexgraph.documents.builder import SourceDocument, build_document_version
 from lexgraph.documents.model import DataClassification, DocumentMetadata, Provenance
-from lexgraph.persistence.snapshots import SnapshotRepository
 from lexgraph.policy.classification import ClassificationPolicy, DataOperation
-from lexgraph.retrieval.types import MetadataFilter
+from lexgraph.retrieval.types import MetadataFilter, SearchCoverage
 from lexgraph.verification.lookup import SnapshotDecisionLookup
 from lexgraph.verification.quotes import verify_quotation
 from lexgraph.workflows.model import StepContext, StepSpec, WorkflowDefinition
@@ -48,6 +47,9 @@ class Extraction(BaseModel):
 
 class BriefVerification(BaseModel):
     assertions: list[VerifiedAssertion]
+    # Merged over the per-assertion searches (None: no assertion, so no search ran).
+    coverage: SearchCoverage | None = None
+    examined: int = 0  # passages supplied to the verifier, summed over assertions
 
 
 class BriefReport(BaseModel):
@@ -126,32 +128,58 @@ class BriefSteps:
         verifier = AssertionVerifier(
             self._s.gateway, SnapshotDecisionLookup(self._s.database, ctx.snapshot_id)
         )
-        results = []
+        results: list[VerifiedAssertion] = []
+        coverage: SearchCoverage | None = None
+        returned: set[str] = set()
+        documents: set[str] = set()
+        examined: set[str] = set()
         for located in extraction.assertions:
             item = located.assertion
             query = " ".join([item.text, *item.cited_authorities])
             await ctx.checkpoint()
-            passages, _trace = await self._s.retrieval.retrieve(
+            passages, trace = await self._s.retrieval.retrieve(
                 [query], ctx.snapshot_id, MetadataFilter()
             )
+            coverage = _merge(coverage, trace.coverage)
+            returned |= {p.paragraph_id for p in passages}
+            documents |= {p.document_id for p in passages}
             await ctx.checkpoint()
             evidence = await load_evidence(self._s.corpus, [p.paragraph_id for p in passages])
+            examined |= evidence.scope
             text = "\n".join([item.text, *item.cited_authorities])
             claim = Claim(text=text, kind=item.kind.value)
             results.append(await verifier.assess(ctx, claim, evidence))
-        return BriefVerification(assertions=results)
+        if coverage is not None:  # distinct over the whole brief, not summed per assertion
+            coverage.returned_passages = len(returned)
+            coverage.returned_documents = len(documents)
+        return BriefVerification(assertions=results, coverage=coverage, examined=len(examined))
 
     async def report(self, ctx: StepContext) -> BriefReport:
-        assertions = ctx.output("verify", BriefVerification).assertions
-        versions = len(await SnapshotRepository(self._s.database).version_ids(ctx.snapshot_id))
+        verification = ctx.output("verify", BriefVerification)
+        assertions = verification.assertions
+        note = coverage_note(ctx.snapshot_id, verification.coverage, verification.examined)
         return BriefReport(
             title=BriefInput.model_validate(ctx.input).title,
             snapshot_id=ctx.snapshot_id,
-            coverage_note=coverage_note(ctx.snapshot_id, versions),
+            coverage_note=note,
             status_counts=status_counts(assertions),
             assertions=assertions,
             locations=ctx.output("extract", Extraction).assertions,
         )
+
+
+def _merge(total: SearchCoverage | None, one: SearchCoverage) -> SearchCoverage:
+    """Combine one search's coverage with the brief's (same snapshot and filter each time).
+    Per-search counts are summed, and a limited graph scan in any search is kept; the
+    returned counts are replaced by distinct totals by the caller."""
+    if total is None:
+        return one.model_copy()
+    total.candidates += one.candidates
+    total.filtered_hits_dropped += one.filtered_hits_dropped
+    total.duplicates_merged += one.duplicates_merged
+    total.hops_run = max(total.hops_run, one.hops_run)
+    total.graph_scan_limited |= one.graph_scan_limited
+    return total
 
 
 def brief_workflow(services: AgentServices, policy: ClassificationPolicy) -> WorkflowDefinition:

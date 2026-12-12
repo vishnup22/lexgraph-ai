@@ -1,16 +1,34 @@
 """Retrieval units. HTTP clients are exercised against httpx MockTransport: MOCKED responses."""
 
 import json
+from datetime import UTC, datetime
 
 import httpx2 as httpx
 import pytest
+from pydantic import ValidationError
 
+from lexgraph.documents.model import ParagraphKind
+from lexgraph.ontology.schema import (
+    EdgeProvenance,
+    ExtractionMethod,
+    Node,
+    NodeType,
+    RelationType,
+    ReviewStatus,
+)
+from lexgraph.ontology.store import Direction, Neighbor
 from lexgraph.retrieval.dense import BackendError, OpenAICompatibleEmbeddings, QdrantVectorIndex
+from lexgraph.retrieval.expansion import MAX_PAGES, Page, admitted_neighbors
 from lexgraph.retrieval.fusion import reciprocal_rank_fusion
-from lexgraph.retrieval.pipeline import RetrievalBackends, RetrievalConfig, RetrievalPipeline
+from lexgraph.retrieval.pipeline import (
+    RetrievalBackends,
+    RetrievalConfig,
+    RetrievalPipeline,
+    _deduplicate,
+)
 from lexgraph.retrieval.postgres import PostgresRetrieval
 from lexgraph.retrieval.rerank import HttpReranker
-from lexgraph.retrieval.types import Hit, RetrievalMethod
+from lexgraph.retrieval.types import Hit, Passage, RetrievalMethod, SearchCoverage
 
 pytestmark = pytest.mark.anyio
 
@@ -54,6 +72,107 @@ class TestFusion:
     def test_invalid_k(self) -> None:
         with pytest.raises(ValueError, match="positive"):
             reciprocal_rank_fusion([], k=0)
+
+    def test_method_weights(self) -> None:
+        rankings = [hits(RetrievalMethod.LEXICAL, "a"), hits(RetrievalMethod.DENSE, "b")]
+        assert [p for p, _, _ in reciprocal_rank_fusion(rankings)] == ["a", "b"]  # tie: by id
+        weighted = reciprocal_rank_fusion(rankings, weights={RetrievalMethod.DENSE: 2.0})
+        assert [p for p, _, _ in weighted] == ["b", "a"]
+        assert weighted[0][1] == pytest.approx(2 / 61)
+        muted = reciprocal_rank_fusion(rankings, weights={RetrievalMethod.LEXICAL: 0.0})
+        assert muted[-1] == ("a", 0.0, {RetrievalMethod.LEXICAL: 1})  # kept, never dropped
+        with pytest.raises(ValueError, match="negative"):
+            reciprocal_rank_fusion(rankings, weights={RetrievalMethod.DENSE: -1.0})
+        with pytest.raises(ValidationError):
+            RetrievalConfig(method_weights={RetrievalMethod.DENSE: -1.0})
+
+
+def _neighbor(key: str) -> Neighbor:
+    node = Node(
+        key=key,
+        type=NodeType.PARAGRAPH,
+        label=key,
+        method=ExtractionMethod.DETERMINISTIC,
+        review_status=ReviewStatus.NOT_REQUIRED,
+    )
+    provenance = EdgeProvenance(
+        method=ExtractionMethod.DETERMINISTIC,
+        review_status=ReviewStatus.NOT_REQUIRED,
+        created_at=datetime(2026, 12, 9, tzinfo=UTC),
+    )
+    return Neighbor(node, RelationType.CITES, Direction.IN, provenance, None)
+
+
+class TestGraphPaging:
+    """LEX-002 (audit: graph pagination): entries the caller may not use must not take up
+    the page budget. Uses an in-memory page function (no graph database)."""
+
+    @staticmethod
+    def pages(keys: list[str]) -> tuple[list[tuple[int, int]], Page]:
+        calls: list[tuple[int, int]] = []
+
+        async def page(limit: int, offset: int) -> list[Neighbor]:
+            calls.append((limit, offset))
+            return [_neighbor(k) for k in keys[offset : offset + limit]]
+
+        return calls, page
+
+    @staticmethod
+    async def public_only(batch: list[Neighbor]) -> list[Neighbor]:
+        return [n for n in batch if n.node.key.startswith("public")]
+
+    async def test_withheld_entries_do_not_consume_the_budget(self) -> None:
+        keys = [f"hidden-{i:03d}" for i in range(7)] + ["public-1", "public-2", "public-3"]
+        calls, page = self.pages(keys)
+        shown, limited = await admitted_neighbors(page, self.public_only, 2)
+        assert [n.node.key for n in shown] == ["public-1", "public-2"]
+        assert not limited
+        assert calls == [(2, 0), (2, 2), (2, 4), (2, 6), (2, 8)]
+
+    async def test_short_page_ends_the_scan_and_max_pages_is_reported(self) -> None:
+        _calls, page = self.pages(["hidden", "public-1"])
+        shown, limited = await admitted_neighbors(page, self.public_only, 5)
+        assert ([n.node.key for n in shown], limited) == (["public-1"], False)
+        hidden = [f"hidden-{i:04d}" for i in range(MAX_PAGES * 3)] + ["public-late"]
+        calls, page = self.pages(hidden)
+        shown, limited = await admitted_neighbors(page, self.public_only, 3)
+        assert (shown, limited, len(calls)) == ([], True, MAX_PAGES)
+
+
+def _passage(pid: str, document: str, sha: str) -> Passage:
+    return Passage(
+        paragraph_id=pid,
+        version_id=pid.split("#", maxsplit=1)[0],
+        document_id=document,
+        title="t",
+        decision_date=None,
+        kind=ParagraphKind.BODY,
+        text="same",
+        fused_score=0.0,
+        method_ranks={},
+        ordinal=1,
+        start=0,
+        end=4,
+        text_sha256=sha,
+        tribunal="GAO",
+        jurisdiction="US-federal",
+        document_type="decision",
+    )
+
+
+def test_deduplication_merges_same_text_within_a_document_only() -> None:
+    coverage = SearchCoverage()
+    results = [
+        _passage("d:a@1#p1", "d:a", "h1"),
+        _passage("d:b@1#p1", "d:b", "h1"),  # same text, another authority: kept
+        _passage("d:a@2#p1", "d:a", "h1"),  # same text, same document (later version): merged
+        _passage("d:a@2#p2", "d:a", "h2"),
+    ]
+    kept = _deduplicate(results, coverage)
+    assert [p.paragraph_id for p in kept] == ["d:a@1#p1", "d:b@1#p1", "d:a@2#p2"]
+    assert kept[0].duplicates == ["d:a@2#p1"]
+    assert coverage.duplicates_merged == 1
+    assert _deduplicate(results, SearchCoverage()) == kept  # deterministic
 
 
 class TestEmbeddings:
@@ -130,6 +249,25 @@ class TestQdrant:
         await index.ensure_collection(8)  # matches: no change requested
         with pytest.raises(BackendError, match="dimension 8, expected 16"):
             await index.ensure_collection(16)
+
+    async def test_search_filters_versions_and_kinds_inside_the_index(self) -> None:
+        bodies: list[dict[str, object]] = []
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            bodies.append(json.loads(request.content))
+            return httpx.Response(200, json={"result": {"points": []}})
+
+        index = QdrantVectorIndex(client(handler), "c")
+        assert await index.search([1.0], 5, ["v@1"], (ParagraphKind.BODY,)) == []
+        assert bodies[0]["filter"] == {
+            "must": [
+                {"key": "version_id", "match": {"any": ["v@1"]}},
+                {"key": "kind", "match": {"any": ["body"]}},
+            ]
+        }
+        assert await index.search([1.0], 5, ["v@1"], ()) == []  # nothing eligible: no call
+        assert await index.search([1.0], 5, [], (ParagraphKind.BODY,)) == []
+        assert len(bodies) == 1
 
     async def test_http_errors_raise_backend_error(self) -> None:
         index = QdrantVectorIndex(client(lambda _r: httpx.Response(500)), "c")

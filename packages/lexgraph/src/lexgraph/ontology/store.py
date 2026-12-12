@@ -51,6 +51,7 @@ class GraphStore(Protocol):
         direction: Direction,
         relations: Sequence[RelationType] | None = None,
         limit: int = 100,
+        offset: int = 0,
     ) -> list[Neighbor]: ...
 
     async def get_node(self, key: str) -> Node | None: ...
@@ -184,16 +185,19 @@ class Neo4jGraphStore:
         direction: Direction,
         relations: Sequence[RelationType] | None = None,
         limit: int = 100,
+        offset: int = 0,
     ) -> list[Neighbor]:
+        """One page of neighbors in a stable order (neighbor key, then edge id)."""
         pattern = "(n)-[r]->(m)" if direction is Direction.OUT else "(n)<-[r]-(m)"
         records, _, _ = await self._driver.execute_query(
             f"MATCH (n:Entity {{key: $key}}) MATCH {pattern}"
             " WHERE $relations IS NULL OR type(r) IN $relations"
             " RETURN properties(m) AS node, type(r) AS relation, properties(r) AS edge"
-            " ORDER BY m.key LIMIT $limit",
+            " ORDER BY m.key, r.edge_id SKIP $offset LIMIT $limit",
             key=key,
             relations=[r.value for r in relations] if relations else None,
             limit=limit,
+            offset=offset,
             database_=self._database,
         )
         return [

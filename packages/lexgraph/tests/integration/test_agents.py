@@ -106,19 +106,15 @@ class RuleBasedModel:
                 },
             )
         else:
-            role, body = (
-                "extractor",
-                {
-                    "assertions": [
-                        {
-                            "text": "An agency's evaluation must be adequately documented.",
-                            "kind": "rule",
-                            "location_evidence_id": blocks[1][0],
-                            "cited_authorities": ["B-900010"],
-                        }
-                    ]
-                },
-            )
+            assertion = {
+                "text": "An agency's evaluation must be adequately documented.",
+                "kind": "rule",
+                "location_evidence_id": blocks[1][0],
+                "cited_authorities": ["B-900010"],
+            }
+            # A brief that repeats its ground yields the same assertion twice (MOCK rule).
+            repeats = 2 if "We repeat this ground." in user else 1
+            role, body = "extractor", {"assertions": [assertion] * repeats}
         self.calls.append(role)
         return ChatResult(
             text=json.dumps(body),
@@ -242,6 +238,10 @@ async def test_research_workflow_end_to_end(
     assert [c["supported"] for c in report["counterarguments"]] == [True, False, False]
     assert report["unanswered"] == ["remedy"]
     assert "Absence of an authority" in report["coverage_note"]
+    # LEX-002 review: searched, returned and examined are stated separately.
+    note = report["coverage_note"]
+    assert "searched through indexes, not read in full" in note
+    assert re.search(r"Retrieval returned \d+ passages from \d+ documents; \d+ passages", note)
     assert report["disclaimer"].startswith("DRAFT")
     assert all(not a["human_validated"] for a in report["assertions"])
     assert model.calls == ["planner", "synthesizer", "verifier", "opposing"]
@@ -270,6 +270,20 @@ async def test_brief_workflow_and_policy(
     (assessed,) = report["assertions"]
     assert assessed["status"] == "supported"
     assert [c["status"] for c in assessed["citations"]] == ["verified"]
+
+    # LEX-002 review regression: the coverage of a brief counts distinct passages and
+    # documents. Two assertions finding the same passages were counted twice.
+    once = outputs["verify"]["coverage"]
+    repeated = request.model_copy(
+        update={"payload": {**request.payload, "text": text + "\n\nWe repeat this ground."}}
+    )
+    twice = await run_to_gate(engine, actor, repeated)
+    assert len(twice["report"]["assertions"]) == 2
+    coverage = twice["verify"]["coverage"]
+    assert coverage["returned_passages"] == once["returned_passages"] > 0
+    assert coverage["returned_documents"] == once["returned_documents"]
+    assert twice["verify"]["examined"] == outputs["verify"]["examined"] > 0
+    assert coverage["candidates"] == 2 * once["candidates"]  # per-search work is summed
 
     # LEX-001 F6: refused when the run is started, before the upload text is persisted.
     database = engine._store.database

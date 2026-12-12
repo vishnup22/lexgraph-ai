@@ -97,12 +97,13 @@ async def _index(args: argparse.Namespace, c: Container) -> dict[str, Any]:
         if c.graph is None:
             raise SystemExit("graph store not configured")
         await c.graph.ensure_schema()
-        return {"indexed": (await indexer.sync_graph(snapshot.snapshot_id, c.graph)).indexed}
-    embeddings, vectors = c.search.backends.embeddings, c.search.backends.vectors
-    if embeddings is None or vectors is None:
-        raise SystemExit("dense retrieval not configured")
-    report = await indexer.sync_vectors(snapshot.snapshot_id, embeddings, vectors)
-    return {"indexed": report.indexed}
+        report = await indexer.sync_graph(snapshot.snapshot_id, c.graph)
+    else:
+        embeddings, vectors = c.search.backends.embeddings, c.search.backends.vectors
+        if embeddings is None or vectors is None:
+            raise SystemExit("dense retrieval not configured")
+        report = await indexer.sync_vectors(snapshot.snapshot_id, embeddings, vectors)
+    return {"indexed": report.indexed, "purged": report.purged}  # purges are irreversible
 
 
 async def _acquire(args: argparse.Namespace, _c: Container) -> dict[str, Any]:

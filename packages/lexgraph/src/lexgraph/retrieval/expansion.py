@@ -6,6 +6,11 @@ distinct authorities they share with the seeds (ties by paragraph id). Expansion
 paragraph ids only; their text is loaded through the snapshot join, which serves PUBLIC
 versions only.
 
+Both reads page through the graph and filter each page before counting it towards the
+limit (``admitted_neighbors``), so entries the caller may not use (other snapshots,
+non-PUBLIC or filtered-out documents) cannot take up the candidate budget. Paging stops
+after ``max_pages``; the caller is told when a scan stopped there.
+
 Neighbor view (``shared_neighbors``): the graph may hold nodes and edges written before the
 corpus became PUBLIC-only (LEX-001). Every node and edge names the corpus items it came
 from: a Decision node its document, a Paragraph node its version, an edge its evidence.
@@ -20,25 +25,47 @@ This holds at read time, whatever the graph holds.
 """
 
 from collections import Counter
-from collections.abc import Sequence
+from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import replace
+from functools import partial
 
 from lexgraph.common.errors import InvalidIdentifierError
 from lexgraph.common.ids import parse_evidence_id
 from lexgraph.ontology.schema import Node, NodeType, RelationType
 from lexgraph.ontology.store import Direction, GraphStore, Neighbor
 from lexgraph.persistence.corpus import CorpusRepository
-from lexgraph.retrieval.types import Hit, RetrievalMethod
+from lexgraph.retrieval.types import Hit, RetrievalMethod, SearchCoverage
+
+# Keeps the neighbors of one page that the caller may use, in page order.
+Admit = Callable[[list[Neighbor]], Awaitable[list[Neighbor]]]
+# Reads one page of neighbors: (limit, offset) -> neighbors in a stable order.
+Page = Callable[[int, int], Awaitable[list[Neighbor]]]
+MAX_PAGES = 10
+
+
+async def admitted_neighbors(page: Page, admit: Admit, want: int) -> tuple[list[Neighbor], bool]:
+    """Up to ``want`` admitted neighbors, paging so that rejected ones never use the budget.
+    Returns them and whether the scan stopped at ``MAX_PAGES`` with pages left unread."""
+    kept: list[Neighbor] = []
+    for n in range(MAX_PAGES):
+        batch = await page(want, n * want)
+        kept.extend(await admit(batch))
+        if len(kept) >= want or len(batch) < want:
+            return kept[:want], False
+    return kept, True
 
 
 async def co_citation_expansion(
     graph: GraphStore,
     seed_paragraph_ids: Sequence[str],
+    admit: Admit,
     *,
     k: int,
-    max_authorities: int = 25,
-    max_citing_per_authority: int = 50,
+    coverage: SearchCoverage,
 ) -> list[Hit]:
+    """Paragraphs sharing cited authorities with the seeds; ``admit`` keeps paragraphs the
+    search may return (snapshot, PUBLIC, filters), checked before the per-authority limit."""
+    max_authorities, max_citing_per_authority = 25, 50
     seeds = set(seed_paragraph_ids)
     authorities: list[str] = []
     for paragraph_id in seed_paragraph_ids:
@@ -46,9 +73,12 @@ async def co_citation_expansion(
         authorities.extend(n.node.key for n in cited if n.node.key not in authorities)
     shared: Counter[str] = Counter()
     for authority in authorities[:max_authorities]:
-        citing = await graph.neighbors(
-            authority, Direction.IN, [RelationType.CITES], limit=max_citing_per_authority
+        citing, limited = await admitted_neighbors(
+            partial(graph.neighbors, authority, Direction.IN, [RelationType.CITES]),
+            admit,
+            max_citing_per_authority,
         )
+        coverage.graph_scan_limited |= limited or len(authorities) > max_authorities
         for paragraph_id in {n.node.key for n in citing} - seeds:
             shared[paragraph_id] += 1
     ordered = sorted(shared, key=lambda pid: (-shared[pid], pid))[:k]
@@ -81,21 +111,29 @@ async def shared_neighbors(
     direction: Direction,
     limit: int = 100,
 ) -> list[Neighbor]:
-    """Neighbors of ``key`` whose every corpus reference the shared corpus may disclose."""
+    """Neighbors of ``key`` whose every corpus reference the shared corpus may disclose.
+    Withheld neighbors do not count towards ``limit`` (pages are filtered first)."""
     node = await graph.get_node(key)
     if node is None:
         return []
     own = _references(node, ())
-    found = [
-        (n, _references(n.node, n.provenance.evidence_ids))
-        for n in await graph.neighbors(key, direction, limit=limit)
-    ]
-    wanted = set(own or ()).union(*(refs for _, refs in found if refs))
-    versions = {r for r in wanted if "@" in r}  # document ids never contain "@"
-    shared = await corpus.shared_references(versions, wanted - versions)
-    if own is None or not own <= shared:
+    if own is None or not own <= await _disclosable(corpus, own):
         return []
-    return [_keyed(n) for n, refs in found if refs is not None and refs <= shared]
+
+    async def admit(batch: list[Neighbor]) -> list[Neighbor]:
+        found = [(n, _references(n.node, n.provenance.evidence_ids)) for n in batch]
+        shared = await _disclosable(corpus, set().union(*(refs for _, refs in found if refs)))
+        return [_keyed(n) for n, refs in found if refs is not None and refs <= shared]
+
+    shown, _limited = await admitted_neighbors(
+        partial(graph.neighbors, key, direction, None), admit, limit
+    )
+    return shown
+
+
+async def _disclosable(corpus: CorpusRepository, refs: set[str]) -> set[str]:
+    versions = {r for r in refs if "@" in r}  # document ids never contain "@"
+    return await corpus.shared_references(versions, refs - versions)
 
 
 _SHARED_AUTHORITIES = frozenset(

@@ -6,6 +6,7 @@ type; nothing here measures model quality.
 """
 
 import asyncio
+import hashlib
 import json
 from collections.abc import Iterator
 from datetime import UTC, date, datetime
@@ -275,6 +276,14 @@ def test_reader_evidence_search_and_admin(client: TestClient) -> None:
     version_id = hits["hits"][0]["version_id"]
     document = client.get(f"/api/documents/{version_id}").json()
     assert document["is_synthetic"] is True
+    # LEX-002: every hit carries its source offsets and text hash (the offsets themselves are
+    # checked against the stored raw text in the library's integration tests).
+    top = hits["hits"][0]
+    source = next(p for p in document["paragraphs"] if p["paragraph_id"] == top["paragraph_id"])
+    assert top["text"] == source["text"]
+    assert top["end"] - top["start"] == len(top["text"])
+    assert top["text_sha256"] == hashlib.sha256(top["text"].encode()).hexdigest()
+    assert hits["trace"]["coverage"]["snapshot_versions"] >= 1
     cited = [c for p in document["paragraphs"] for c in p["citations"]]
     assert any(c["key"] == "far:9.505" for c in cited)
     paragraph = document["paragraphs"][3]

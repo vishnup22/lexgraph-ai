@@ -159,6 +159,9 @@ export interface SearchHit {
   title: string;
   decision_date: string | null;
   text: string;
+  start: number; // offsets of text in the version's original text
+  end: number;
+  text_sha256: string;
   fused_score: number;
   methods: Record<string, number>;
 }
@@ -172,6 +175,17 @@ export interface SearchResult {
     hits_per_method: Record<string, number>;
     failures: Record<string, string>; // non-empty = degraded retrieval
     stale_hits_dropped: number;
+    coverage: {
+      snapshot_versions: number; // PUBLIC versions only
+      eligible_versions: number; // after filters
+      candidates: number;
+      returned_passages: number;
+      returned_documents: number;
+      filtered_hits_dropped: number;
+      duplicates_merged: number;
+      hops_run: number;
+      graph_scan_limited: boolean;
+    };
   };
 }
 

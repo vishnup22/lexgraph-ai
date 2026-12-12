@@ -6,6 +6,11 @@
 * ``QdrantVectorIndex`` uses Qdrant's REST API directly; ``VectorIndex`` is the only
   interface callers use, so Qdrant can be replaced (e.g. by pgvector).
 Responses are validated: a wrong count or dimension is an error, never padded or truncated.
+``search`` takes the versions a query may see (snapshot, PUBLIC, metadata filter) and the
+paragraph kinds it admits, and applies both inside the index before its top-k, so
+ineligible vectors (other versions, excluded headings) never take a slot. Points carry
+their paragraph kind in the payload; the index records ``VECTOR_PAYLOAD`` with the model so
+points written without it are detected as mismatched and rebuilt by the next sync.
 """
 
 import uuid
@@ -16,9 +21,11 @@ import httpx2 as httpx
 from pydantic import BaseModel, ConfigDict
 
 from lexgraph.common.errors import LexGraphError
+from lexgraph.documents.model import ParagraphKind
 from lexgraph.retrieval.types import Hit, RetrievalMethod
 
 _POINT_NAMESPACE = uuid.UUID("6f1c2a52-5c7e-4d0e-9a51-0c6f1b0d4a11")
+VECTOR_PAYLOAD = "payload-kind@1"  # payload schema; recorded with the embedding model
 
 
 class BackendError(LexGraphError):
@@ -37,6 +44,7 @@ class VectorPoint(BaseModel):
 
     paragraph_id: str
     version_id: str
+    kind: ParagraphKind
     vector: list[float]
 
 
@@ -44,7 +52,13 @@ class VectorIndex(Protocol):
     async def ensure_collection(self, dimensions: int) -> None: ...
     async def upsert(self, points: Sequence[VectorPoint]) -> None: ...
     async def delete_versions(self, version_ids: Sequence[str]) -> None: ...
-    async def search(self, vector: Sequence[float], k: int) -> list[Hit]: ...
+    async def search(
+        self,
+        vector: Sequence[float],
+        k: int,
+        version_ids: Sequence[str],
+        kinds: Sequence[ParagraphKind],
+    ) -> list[Hit]: ...
 
 
 class OpenAICompatibleEmbeddings:
@@ -106,7 +120,8 @@ class QdrantVectorIndex:
                 raise BackendError(f"collection has dimension {size}, expected {dimensions}")
             return
         await self._call("PUT", "", {"vectors": {"size": dimensions, "distance": "Cosine"}})
-        await self._call("PUT", "/index", {"field_name": "version_id", "field_schema": "keyword"})
+        for field in ("version_id", "kind"):
+            await self._call("PUT", "/index", {"field_name": field, "field_schema": "keyword"})
 
     async def upsert(self, points: Sequence[VectorPoint]) -> None:
         body = {
@@ -114,7 +129,11 @@ class QdrantVectorIndex:
                 {
                     "id": point_id(p.paragraph_id),
                     "vector": p.vector,
-                    "payload": {"paragraph_id": p.paragraph_id, "version_id": p.version_id},
+                    "payload": {
+                        "paragraph_id": p.paragraph_id,
+                        "version_id": p.version_id,
+                        "kind": p.kind.value,
+                    },
                 }
                 for p in points
             ]
@@ -129,10 +148,23 @@ class QdrantVectorIndex:
         }
         await self._call("POST", "/points/delete?wait=true", selector)
 
-    async def search(self, vector: Sequence[float], k: int) -> list[Hit]:
-        result = await self._call(
-            "POST", "/points/query", {"query": list(vector), "limit": k, "with_payload": True}
-        )
+    async def search(
+        self,
+        vector: Sequence[float],
+        k: int,
+        version_ids: Sequence[str],
+        kinds: Sequence[ParagraphKind],
+    ) -> list[Hit]:
+        if not version_ids or not kinds:
+            return []
+        only = {
+            "must": [
+                {"key": "version_id", "match": {"any": list(version_ids)}},
+                {"key": "kind", "match": {"any": [k.value for k in kinds]}},
+            ]
+        }
+        body = {"query": list(vector), "limit": k, "with_payload": True, "filter": only}
+        result = await self._call("POST", "/points/query", body)
         return [
             Hit(
                 paragraph_id=point["payload"]["paragraph_id"],
