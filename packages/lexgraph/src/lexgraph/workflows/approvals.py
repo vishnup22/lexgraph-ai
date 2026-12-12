@@ -8,15 +8,34 @@
 """
 
 import uuid
+from collections.abc import Sequence
 from typing import Any
 
 from lexgraph.common.errors import ApprovalError, AuthorizationError, InvalidTransitionError
-from lexgraph.persistence.database import Database
+from lexgraph.persistence.database import Connection, Database
 from lexgraph.security.model import Actor, Permission
 from lexgraph.security.store import SecurityRepository, audit
 from lexgraph.workflows.model import GateStatus, RunStatus
 
 _MAX_RATIONALE_CHARS = 10_000
+
+
+async def invalidate_approvals(conn: Connection, run_ids: Sequence[uuid.UUID]) -> int:
+    """Something these runs were shown has changed (LEX-004 matter context): inside the
+    caller's transaction, invalidate their pending and approved gates, and mark the runs so
+    that any gate they create later is created invalidated. Returns the gates invalidated."""
+    if not run_ids:
+        return 0
+    await conn.execute(
+        "UPDATE workflow_runs SET approvals_invalidated = true WHERE run_id = ANY(%s)",
+        (list(run_ids),),
+    )
+    result = await conn.execute(
+        "UPDATE approval_gates SET status = 'invalidated'"
+        " WHERE run_id = ANY(%s) AND status IN ('pending', 'approved')",
+        (list(run_ids),),
+    )
+    return result.rowcount
 
 
 class ApprovalService:

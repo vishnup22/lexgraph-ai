@@ -8,6 +8,7 @@ type; nothing here measures model quality.
 import asyncio
 import hashlib
 import json
+import uuid
 from collections.abc import Iterator
 from datetime import UTC, date, datetime
 from pathlib import Path
@@ -445,3 +446,62 @@ def test_ontology_items_and_attorney_review(client: TestClient) -> None:
     )
     unknown = client.post("/api/ontology/items/nope/review", json=body, headers=CSRF)
     assert unknown.status_code == 404
+
+
+def test_matter_context_and_conversations(client: TestClient) -> None:
+    """LEX-004: propose, approve, preview and version matter context; a conversation message
+    can start a follow-up research run; other tenants see nothing."""
+    login(client, "atty@a.example")
+    matter = client.post("/api/matters", json={"name": "Context"}, headers=CSRF).json()["matter_id"]
+    item = {"kind": "fact", "subject": "Award date", "text": "The award was made on May 3."}
+    created = client.post(f"/api/matters/{matter}/context", json=item, headers=CSRF)
+    assert created.status_code == 201, created.text
+    proposed = created.json()
+    assert proposed["status"] == "proposed"
+    bad = {**item, "evidence_ids": ["not an evidence id"]}
+    assert client.post(f"/api/matters/{matter}/context", json=bad, headers=CSRF).status_code == 422
+    decision = {"approve": True, "subject_sha256": proposed["content_sha256"], "note": "Checked."}
+    url = f"/api/context/{proposed['item_id']}/decision"
+    assert client.post(url, json=decision, headers=CSRF).json()["status"] == "approved"
+    assert client.post(url, json=decision, headers=CSRF).status_code == 409  # already decided
+
+    view = client.get(f"/api/matters/{matter}/context").json()
+    assert (view["context_version"], view["conflicts"]) == (2, [])
+    earlier = client.get(f"/api/matters/{matter}/context", params={"at_version": 1}).json()
+    assert earlier["items"][0]["status"] == "proposed"
+    preview = client.get(
+        f"/api/matters/{matter}/context/preview", params={"role": "researcher", "query": "award"}
+    ).json()
+    assert "The award was made on May 3." in preview["rendered"]
+    verifier = client.get(
+        f"/api/matters/{matter}/context/preview", params={"role": "verifier"}
+    ).json()
+    assert verifier["context"]["entries"] == []  # facts are not shown to the verifier
+
+    conversation = client.post(
+        f"/api/matters/{matter}/conversations", json={"title": "Award"}, headers=CSRF
+    ).json()
+    messages_url = f"/api/conversations/{conversation['conversation_id']}/messages"
+    question = {"text": "Was the protest timely after the award?", "research": True}
+    posted = client.post(messages_url, json=question, headers=CSRF)
+    assert posted.status_code == 201, posted.text
+    run_id = posted.json()["run_id"]
+    assert posted.json()["message"]["run_id"] == run_id
+    assert posted.json()["message"]["context_version"] == 2
+    too_short = client.post(messages_url, json={"text": "Why?", "research": True}, headers=CSRF)
+    assert too_short.status_code == 422  # the research question is validated before any run
+    # Review regression: an invalid reply link is refused before any run is started.
+    runs_before = len(client.get(f"/api/matters/{matter}/runs").json())
+    stray = {**question, "in_reply_to": str(uuid.uuid4())}
+    assert client.post(messages_url, json=stray, headers=CSRF).status_code == 422
+    assert len(client.get(f"/api/matters/{matter}/runs").json()) == runs_before
+    page = client.get(messages_url).json()
+    assert [m["text"] for m in page["messages"]] == [question["text"]]
+    assert page["truncated"] is False
+    listed = client.get(f"/api/matters/{matter}/conversations").json()
+    assert [c["title"] for c in listed] == ["Award"]
+
+    login(client, "atty@b.example")
+    assert client.get(f"/api/matters/{matter}/context").status_code == 404
+    assert client.get(messages_url).status_code == 404
+    assert client.post(url, json=decision, headers=CSRF).status_code == 404

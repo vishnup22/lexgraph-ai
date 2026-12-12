@@ -167,8 +167,10 @@ class WorkflowStore:
             if gate:
                 await conn.execute(
                     "INSERT INTO approval_gates (gate_id, run_id, step_index, gate_type,"
-                    " subject_sha256, status) VALUES (%s, %s, %s, %s, %s, 'pending')",
-                    (uuid.uuid4(), run.run_id, index, gate, digest),
+                    " subject_sha256, status) SELECT %s, %s, %s, %s, %s,"
+                    " CASE WHEN approvals_invalidated THEN 'invalidated' ELSE 'pending' END"
+                    " FROM workflow_runs WHERE run_id = %s",
+                    (uuid.uuid4(), run.run_id, index, gate, digest, run.run_id),
                 )
         return True
 
@@ -189,7 +191,7 @@ class WorkflowStore:
         await conn.execute(
             "INSERT INTO context_packages (package_id, run_id, step_index, prompt_key,"
             " snapshot_id, evidence_ids, content) VALUES (%s, %s, %s, %s, %s, %s, %s)"
-            " ON CONFLICT (package_id) DO NOTHING",
+            " ON CONFLICT (run_id, step_index, package_id) DO NOTHING",
             (
                 package.package_id,
                 run.run_id,

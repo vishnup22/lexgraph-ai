@@ -9,7 +9,7 @@ nothing about the quality of any real model.
 import json
 import re
 import uuid
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import date
 from pathlib import Path
 
@@ -19,6 +19,9 @@ from pydantic import SecretStr, ValidationError
 from lexgraph.agents import workflow_definitions
 from lexgraph.agents.research import AgentServices
 from lexgraph.common.errors import PolicyViolationError
+from lexgraph.context.conversations import ConversationStore, NewMessage
+from lexgraph.context.model import ContextKind, Decision, NewItem
+from lexgraph.context.store import MatterContextStore
 from lexgraph.documents.builder import SourceDocument
 from lexgraph.gateway.client import ChatRequest, ChatResult
 from lexgraph.gateway.config import GatewayConfig, ModelRole, ModelRoute
@@ -120,11 +123,15 @@ class RuleBasedModel:
 
     def __init__(self) -> None:
         self.calls: list[str] = []
+        self.planner_prompts: list[str] = []
+        # Called before a synthesis call: lets a test change state while a run is mid-flight.
+        self.before_synthesis: Callable[[], Awaitable[None]] | None = None
 
     async def complete(self, route: ModelRoute, request: ChatRequest) -> ChatResult:
         system, user = request.system, request.user
         blocks = _blocks(user)
         if "You plan legal research" in system:
+            self.planner_prompts.append(user)
             role, body = (
                 "planner",
                 {
@@ -133,6 +140,8 @@ class RuleBasedModel:
                 },
             )
         elif "You draft research findings" in system:
+            if self.before_synthesis is not None:
+                await self.before_synthesis()
             role, body = "synthesizer", self._findings(blocks)
         elif "independent verifier" in system:
             role, body = "verifier", self._judgment(user, blocks)
@@ -502,3 +511,162 @@ async def test_ontology_extraction_reports_paragraphs_it_could_not_show(
     assert stored["partial"] is True
     assert 0 < stored["paragraphs_examined"] < stored["paragraphs_total"]
     assert "PARTIAL" in stored["note"]
+
+
+async def test_research_uses_approved_matter_context_and_conversation_history(
+    setup: tuple[WorkflowEngine, Actor, uuid.UUID, int, RuleBasedModel],
+) -> None:
+    """LEX-004: the planner is shown the matter's approved context and the conversation's
+    earlier questions (not the run's own); the package records exactly what was shown; a
+    later change to a shown item invalidates the run's approval gate. MOCK model."""
+    engine, actor, matter, snapshot_id, model = setup
+    database = engine._store.database
+    security = SecurityRepository(database)
+    store = MatterContextStore(database, security)
+    talk = ConversationStore(database, security)
+
+    async def approved(new: NewItem) -> uuid.UUID:
+        item = await store.add_item(actor, matter, new)
+        decision = Decision(approve=True, subject_sha256=item.content_sha256, note="ok")
+        await store.decide(actor, item.item_id, decision)
+        return item.item_id
+
+    shown = await approved(
+        NewItem(kind=ContextKind.FACT, subject="evaluation", text="The evaluation lacked notes.")
+    )
+    instruction = await approved(
+        NewItem(kind=ContextKind.INSTRUCTION, subject="scope", text="Consider GAO decisions only.")
+    )
+    proposed = await store.add_item(
+        actor, matter, NewItem(kind=ContextKind.FACT, subject="other", text="UNAPPROVED FACT")
+    )
+    conversation = await talk.create(actor, matter, "Evaluation")
+    await talk.add_message(
+        actor, conversation.conversation_id, NewMessage(text="Earlier question?")
+    )
+    question = "Must an agency document its evaluation?"
+    run_id = await engine.start(
+        actor,
+        RunRequest(
+            matter_id=matter,
+            workflow_type="research",
+            snapshot_id=snapshot_id,
+            payload={"question": question, "conversation_id": str(conversation.conversation_id)},
+        ),
+    )
+    await talk.add_message(actor, conversation.conversation_id, NewMessage(text=question), run_id)
+    later = NewMessage(text="LATER QUESTION?")  # written after the run started
+    await talk.add_message(actor, conversation.conversation_id, later)
+    assert await engine.run_next() == run_id
+    run = await engine.get_run(actor, run_id)
+    assert run.status is RunStatus.AWAITING_APPROVAL, run.error
+
+    prompt = model.planner_prompts[-1]
+    assert "The evaluation lacked notes." in prompt
+    assert "Consider GAO decisions only." in prompt
+    assert "Earlier question?" in prompt
+    assert "UNAPPROVED FACT" not in prompt
+    assert "LATER QUESTION?" not in prompt  # review regression: history is bounded by the run
+    assert prompt.count(question) == 1  # its own message is not repeated as history
+    async with database.transaction() as conn:
+        package = await (
+            await conn.execute(
+                "SELECT content FROM context_packages WHERE run_id = %s AND step_index = 0",
+                (run_id,),
+            )
+        ).fetchone()
+    assert package is not None
+    recorded = package["content"]["matter_context"]
+    assert recorded["context_version"] == 5
+    assert set(recorded["entries"]) >= {str(shown), str(instruction)}
+    assert str(proposed.item_id) not in recorded["entries"]
+    report = (await WorkflowStore(database).outputs(run_id))["report"]
+    assert "matter context version 5" in report["matter_context"]
+
+    # Review regression: approving a correction of a fact the run was shown invalidates the
+    # pending approval (the fact stays approved but is withheld from now on).
+    await approved(
+        NewItem(kind=ContextKind.CORRECTION, subject="Evaluation", text="The notes exist.")
+    )
+    async with database.transaction() as conn:
+        gate = await (
+            await conn.execute("SELECT status FROM approval_gates WHERE run_id = %s", (run_id,))
+        ).fetchone()
+    assert gate is not None
+    assert gate["status"] == "invalidated"
+
+
+async def test_context_changed_mid_run_means_the_gate_is_born_invalidated(
+    setup: tuple[WorkflowEngine, Actor, uuid.UUID, int, RuleBasedModel],
+) -> None:
+    """Review regression: an item withdrawn after planning but before the gate existed left
+    the gate approvable. MOCK model."""
+    engine, actor, matter, snapshot_id, model = setup
+    database = engine._store.database
+    store = MatterContextStore(database, SecurityRepository(database))
+    item = await store.add_item(
+        actor, matter, NewItem(kind=ContextKind.FACT, subject="s", text="A shown fact.")
+    )
+    await store.decide(
+        actor, item.item_id, Decision(approve=True, subject_sha256=item.content_sha256, note="ok")
+    )
+
+    async def withdraw() -> None:
+        model.before_synthesis = None
+        decision = Decision(approve=False, subject_sha256=item.content_sha256, note="Wrong.")
+        await store.decide(actor, item.item_id, decision)
+
+    model.before_synthesis = withdraw
+    run_id = await engine.start(
+        actor,
+        RunRequest(
+            matter_id=matter,
+            workflow_type="research",
+            snapshot_id=snapshot_id,
+            payload={"question": "Must an agency document its evaluation?"},
+        ),
+    )
+    await engine.run_next()
+    async with database.transaction() as conn:
+        gate = await (
+            await conn.execute("SELECT status FROM approval_gates WHERE run_id = %s", (run_id,))
+        ).fetchone()
+    assert gate is not None
+    assert gate["status"] == "invalidated"
+
+
+async def test_plan_packages_are_kept_per_run_and_bad_conversations_fail_as_input(
+    setup: tuple[WorkflowEngine, Actor, uuid.UUID, int, RuleBasedModel],
+) -> None:
+    """Review regressions: identical plan packages of two runs collided and the second run's
+    audit record was dropped; a conversation from elsewhere failed the run as a security
+    denial instead of as invalid input. MOCK model."""
+    engine, actor, matter, snapshot_id, _model = setup
+    database = engine._store.database
+
+    async def research(payload: dict[str, object]) -> uuid.UUID:
+        run_id = await engine.start(
+            actor,
+            RunRequest(
+                matter_id=matter, workflow_type="research", snapshot_id=snapshot_id, payload=payload
+            ),
+        )
+        await engine.run_next()
+        return run_id
+
+    question = {"question": "Must an agency document its evaluation?"}
+    runs = [await research(question), await research(question)]
+    async with database.transaction() as conn:
+        rows = await (
+            await conn.execute(
+                "SELECT run_id FROM context_packages WHERE step_index = 0 AND run_id = ANY(%s)",
+                (runs,),
+            )
+        ).fetchall()
+    assert sorted(r["run_id"] for r in rows) == sorted(runs)
+
+    stray = await research({**question, "conversation_id": str(uuid.uuid4())})
+    await engine.run_next()  # bounded retry, then failed
+    failed = await engine.get_run(actor, stray)
+    assert failed.status is RunStatus.FAILED
+    assert "not in this run's matter" in (failed.error or "")

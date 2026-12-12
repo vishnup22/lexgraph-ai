@@ -155,3 +155,39 @@ reported as limited even if nothing followed (conservative).
 | Interpretive nodes written to Neo4j before LEX-003 remain withheld; interpretations are not projected to the graph (SQL traversal only). | Revisit with LEX-011 evaluation |
 | Regulation effective dates are not modelled (no regulation corpus). | BLOCKED (OPEN-2) |
 | The repository mixes LF and CRLF line endings (46 files CRLF from earlier sessions); no `.gitattributes`. | LEX-012 |
+
+## LEX-004 — context engineering and management
+
+| Item | Change | Tests |
+|---|---|---|
+| Matter context (ADR-0008) | `context/` layer and migration 0006. Items (fact, issue, authority, instruction, correction) per tenant and matter; immutable content; attorney approval bound to the content hash; proposed, approved, rejected, superseded and stale states; one version per change; history events reproduce any version. | `integration/test_context_store.py` |
+| Dependencies and invalidation | Rejecting or superseding an item marks its dependants stale (transitively) and invalidates the gates of runs that were shown them, in one transaction. | `test_superseding_cascades_to_dependants`; `integration/test_agents.py::test_research_uses_approved_matter_context_and_conversation_history` |
+| Assembly | Deterministic per-role policy and token shares; whole items only (qualifications kept); relevance by word overlap; unused shares redistributed; every omission reported with a reason; conflicting, corrected and out-of-snapshot items withheld. | `test_context_assembler.py` |
+| Conversations | Immutable ordered messages per matter conversation, linked to runs; a message can start a follow-up research run whose planner sees the earlier questions. | `integration/test_context_store.py`, `services/api/tests/test_api_live.py::test_matter_context_and_conversations` |
+| Isolation | Every read and write checks tenant and matter membership; workflow reads are tenant- and matter-scoped and refuse foreign conversations; a revoked member is refused on the next request. | `test_context_is_isolated_by_tenant_matter_and_membership` |
+
+### LEX-004 independent review (fixed before merge)
+
+| Finding | Fix | Regression test |
+|---|---|---|
+| An item withdrawn mid-run, before the run's gate existed, left that later gate approvable; the read and the record of use were separate transactions. | Same-transaction record of every approved item read; runs flagged `approvals_invalidated` create their gates invalidated. | `test_context_changed_mid_run_means_the_gate_is_born_invalidated` |
+| A message with `research` started a run before its reply link was validated. | Message validated first (`check_message`). | `test_matter_context_and_conversations` |
+| A duplicate dependency caused a database error (HTTP 500). | Validator rejects duplicates (422). | `test_new_item_rejects_duplicate_and_self_defeating_references` |
+| Two approved corrections that disagree were both shown as overriding. | Corrections are subject to the disagreement rule. | `test_disagreeing_corrections_are_withheld` |
+| A follow-up's history could include questions asked after the run started (on retry or rewind). | History bounded by the run's start time. | `test_research_uses_approved_matter_context_and_conversation_history` |
+| Listing context required an active snapshot. | Evidence is checked only when a snapshot exists; the response names it. | `test_evidence_is_not_checked_without_a_snapshot` |
+| Approving a correction left approvals of runs shown the corrected fact intact. | Approval invalidates runs shown the items it contradicts. | agents context test |
+| An item depending on what it supersedes made itself stale on approval. | Rejected by validation. | validation test above |
+| Plan packages of two identical runs collided; the second run's audit record was dropped (pre-existing for all packages). | Packages keyed per run step; plan package records prompt and rendered hashes. | `test_plan_packages_are_kept_per_run_and_bad_conversations_fail_as_input` |
+| A conversation from another matter failed the run as a security denial. | Reported as invalid input to the run. | same test |
+| A later decision overwrote the earlier decision's note. | Notes kept per history event. | `test_lifecycle_versions_and_hash_binding` |
+
+### LEX-004 limitations
+
+| Limitation | Target phase |
+|---|---|
+| Token counts are estimates (four characters per token), not tokenizer counts. | LEX-005 (gateway tokenizers per provider) |
+| Only the research planner consumes matter context; verifier, opposing-counsel and summarizer policies are defined and tested but not wired. | LEX-006, LEX-007, LEX-009 |
+| A run whose approvals were invalidated by a context change cannot be approved, even after a rewind; the attorney starts a new run. Its status stays awaiting approval with an invalidated gate. | LEX-008 |
+| Relevance is lexical; semantic relevance is NOT YET MEASURED against it. | LEX-011 |
+| No UI yet for context, conversations or previews (API only). | LEX-010 |
