@@ -49,21 +49,21 @@ final independent review. That review found two P1 defects, fixed below ("final"
 
 ## Remaining limitations and their target phases (non-blocking)
 
-Phase numbers are given where the owner has assigned them; others are named by phase.
+Target phases refer to the LEX roadmap in `PHASES.md` (owner-defined 2026-12-12).
 
 | Limitation | Target phase |
 |---|---|
 | Graph neighbor filtering happens after the store's page limit, so inaccessible legacy data can consume the candidate budget (API view and co-citation expansion). | LEX-002 — implemented, pending review (see below) |
 | Coverage notes and search traces count snapshot versions and dense hits that are not PUBLIC; non-public paragraphs can seed co-citation expansion (their text is never returned); `sync_graph`/`sync_vectors` report skipped non-public versions as missing. | LEX-002 — implemented, pending review |
 | Legacy non-public graph and vector entries are withheld at read time but not purged. | LEX-002 — implemented, pending review (graph: only documents with no PUBLIC version) |
-| Interpretive graph nodes (issues, holdings, arguments, facts) have no per-node document attribution, so they are withheld entirely; the deterministic graph writer overwrites a cited Decision node's title with the citing text. | Ontology phase (number not yet assigned) |
-| Qualification flagging (TRUNCATED) uses a fixed English list and a simple sentence splitter; a qualification in another sentence is not considered; a missed flag proves nothing. | Evaluation phase (WP14 benchmark; blocked on attorney labels) |
-| `MIN_SUPPORT_WORDS` (8) is a fixed threshold that limits but cannot measure evidential sufficiency. | Evaluation phase (WP14) |
-| Case-name heuristics: a longer name beginning with a lead word ("The …") is read as the shorter name; prose such as "GAO sustained Acme Corp., B-…" is NAME_AMBIGUOUS (false positive). | Evaluation phase (WP14) |
+| Interpretive graph nodes (issues, holdings, arguments, facts) have no per-node document attribution, so they are withheld entirely; the deterministic graph writer overwrites a cited Decision node's title with the citing text. | LEX-003 |
+| Qualification flagging (TRUNCATED) uses a fixed English list and a simple sentence splitter; a qualification in another sentence is not considered; a missed flag proves nothing. | LEX-011 (WP14 benchmark; blocked on attorney labels) |
+| `MIN_SUPPORT_WORDS` (8) is a fixed threshold that limits but cannot measure evidential sufficiency. | LEX-011 (WP14) |
+| Case-name heuristics: a longer name beginning with a lead word ("The …") is read as the shorter name; prose such as "GAO sustained Acme Corp., B-…" is NAME_AMBIGUOUS (false positive). | LEX-011 (WP14) |
 | Revocation cannot recall a model request already sent to an external provider; its result is discarded at the next check. Latency is at most one retrieval or model call. | LEX-006 (agentic workflow: cancellation of in-flight calls) |
 | Every denied request writes one audit row; no audit-volume limits. | LEX-012 |
 | No audit page in the web UI (`GET /api/admin/audit` only). | LEX-012 |
-| Accuracy of these rules on real legal text is unmeasured; synthetic dev gold label q-3 was changed to match the second-pass omission rule. | Evaluation phase (WP14; blocked on OPEN-2 data access) |
+| Accuracy of these rules on real legal text is unmeasured; synthetic dev gold label q-3 was changed to match the second-pass omission rule. | LEX-011 (WP14; blocked on OPEN-2 data access) |
 
 ## Behavior changes from the final review
 
@@ -71,7 +71,7 @@ Phase numbers are given where the owner has assigned them; others are named by p
 - A CONTRADICTED verdict now requires verified quotations; without them the assertion is
   UNVERIFIED, never presented as false.
 
-## LEX-002 — retrieval intelligence (focused review done 2026-12-12; owner-approved for integration)
+## LEX-002 — retrieval intelligence (merged to `develop`, PR #2)
 
 | Item | Problem | Change | Tests |
 |---|---|---|---|
@@ -116,10 +116,10 @@ reported as limited even if nothing followed (conservative).
 
 | Limitation | Target phase |
 |---|---|
-| Dense pre-filtering sends the eligible version ids with every query; beyond roughly 10⁴ versions this should become indexed payload fields (snapshot membership, metadata). (Paragraph kinds are already an indexed payload field, filtered inside the index.) | Scale-out (with OPEN-2 real corpus) |
+| Dense pre-filtering sends the eligible version ids with every query; beyond roughly 10⁴ versions this should become indexed payload fields (snapshot membership, metadata). (Paragraph kinds are already an indexed payload field, filtered inside the index.) | LEX-012 (scale-out; needs the OPEN-2 real corpus) |
 | The vector index records the payload schema with the embedding model, so the first `index vectors` after upgrading reports every version as model-mismatched and re-embeds the corpus. Until that sync, points without the `kind` payload match no dense query: dense returns nothing and the trace does not mark it degraded. More generally, retrieval does not check that the snapshot is fully indexed before searching (pre-existing). | Run `lexgraph-admin index vectors` after upgrading (no deployment exists yet); index-completeness check: scale-out |
-| Graph scans stop after 10 pages per node (reported as `graph_scan_limited`). | Ontology phase |
-| A non-PUBLIC legacy version of a document that also has a PUBLIC version stays `withheld` in the graph index (withheld at read time, not purged). | Ontology phase |
+| Graph scans stop after 10 pages per node (reported as `graph_scan_limited`). | LEX-003 |
+| A non-PUBLIC legacy version of a document that also has a PUBLIC version stays `withheld` in the graph index (withheld at read time, not purged). | LEX-003 |
 | The cited-authority hop follows GAO docket citations only, one hop, and reuses the same queries. | LEX-006 (agentic research loop decides further hops) |
-| No learned sparse retrieval: PostgreSQL full-text search is the sparse lexical method. A learned sparse model (e.g. SPLADE) would need an unapproved model download and is not justified without evaluation data. | Evaluation phase (WP14) |
-| Fusion weights, context window and the hop are configurable but default off. Their accuracy effect is unmeasured, because there is no authorized corpus or attorney-labelled relevance set. | Evaluation phase (WP14; OPEN-2) |
+| No learned sparse retrieval: PostgreSQL full-text search is the sparse lexical method. A learned sparse model (e.g. SPLADE) would need an unapproved model download and is not justified without evaluation data. | LEX-011 (WP14) |
+| Fusion weights, context window and the hop are configurable but default off. Their accuracy effect is unmeasured, because there is no authorized corpus or attorney-labelled relevance set. | LEX-011 (WP14; OPEN-2) |
