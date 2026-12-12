@@ -10,6 +10,8 @@ import httpx2 as httpx
 
 from lexgraph.agents import workflow_definitions
 from lexgraph.agents.research import AgentServices
+from lexgraph.context.conversations import ConversationStore
+from lexgraph.context.store import MatterContextStore
 from lexgraph.documents.model import DataClassification
 from lexgraph.gateway.client import ChatBackend, OpenAICompatibleChat
 from lexgraph.gateway.config import GatewayConfig
@@ -43,6 +45,8 @@ class Container:
     snapshots: SnapshotRepository
     workflows: WorkflowStore
     approvals: ApprovalService
+    context: MatterContextStore
+    conversations: ConversationStore
     policy: ClassificationPolicy
     search: RetrievalPipeline
     engine: WorkflowEngine | None
@@ -184,6 +188,8 @@ def _assemble(
         snapshots=SnapshotRepository(database),
         workflows=workflows,
         approvals=ApprovalService(database, security),
+        context=MatterContextStore(database, security),
+        conversations=ConversationStore(database, security),
         policy=policy,
         search=search,
         engine=engine,

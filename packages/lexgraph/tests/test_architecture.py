@@ -22,9 +22,11 @@ ALLOWED: dict[str, set[str]] = {
     "verification": {"common", "documents", "citations", "evidence", "persistence"},
     "security": {"common", "persistence"},
     "workflows": {"common", "persistence", "gateway", "security"},
+    "context": {"common", "persistence", "security", "workflows"},
     "evaluation": {"common", "citations", "retrieval", "verification"},
     "agents": {
         "common",
+        "context",
         "documents",
         "evidence",
         "gateway",

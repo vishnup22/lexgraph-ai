@@ -4,12 +4,15 @@ Every model step has one responsibility and a typed contract; every deterministi
 code. The final report is a draft until an attorney approves it at the gate.
 """
 
+import uuid
+from collections import Counter
 from dataclasses import dataclass
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from lexgraph.agents.contracts import DraftFindings, OpposingAnalysis, ResearchPlan
 from lexgraph.agents.evidence import load_evidence
+from lexgraph.agents.matter_context import context_note, matter_context
 from lexgraph.agents.verify import (
     AssertionStatus,
     AssertionVerifier,
@@ -18,6 +21,8 @@ from lexgraph.agents.verify import (
     VerifiedAssertion,
     quote_results,
 )
+from lexgraph.common.hashing import sha256_text
+from lexgraph.context.model import ContextRole
 from lexgraph.gateway.gateway import ModelGateway
 from lexgraph.persistence.corpus import CorpusRepository
 from lexgraph.persistence.database import Database
@@ -25,7 +30,7 @@ from lexgraph.retrieval.pipeline import RetrievalPipeline
 from lexgraph.retrieval.types import MetadataFilter, RetrievalTrace, SearchCoverage
 from lexgraph.verification.lookup import SnapshotDecisionLookup
 from lexgraph.verification.support import check_support
-from lexgraph.workflows.model import StepContext, StepSpec, WorkflowDefinition
+from lexgraph.workflows.model import ContextPackage, StepContext, StepSpec, WorkflowDefinition
 
 DISCLAIMER = (
     "DRAFT FOR ATTORNEY REVIEW. Generated with automated assistance; not legal advice and not "
@@ -46,6 +51,17 @@ class ResearchInput(BaseModel):
 
     question: str = Field(min_length=10, max_length=4000)
     filters: MetadataFilter = MetadataFilter()
+    conversation_id: uuid.UUID | None = None  # a follow-up: earlier questions are context
+
+
+class Planned(BaseModel):
+    """The plan, and what matter context it was made with (LEX-004)."""
+
+    issues: list[str]
+    queries: list[str]
+    context_version: int | None = None
+    context_shown: int = 0
+    context_omitted: dict[str, int] = Field(default_factory=dict)
 
 
 class Retrieved(BaseModel):
@@ -88,6 +104,7 @@ class ResearchReport(BaseModel):
     unsupported_concerns: list[str]
     retrieval_failures: dict[str, str]
     omitted_evidence: list[str]
+    matter_context: str = "No matter context was used."
     disclaimer: str = DISCLAIMER
 
 
@@ -96,15 +113,37 @@ class ResearchSteps:
         self._s = services
         self._gateway = services.gateway
 
-    async def plan(self, ctx: StepContext) -> ResearchPlan:
-        question = ResearchInput.model_validate(ctx.input).question
-        prompt = self._gateway.prompts.render("research_planner", {"question": question})
+    async def plan(self, ctx: StepContext) -> Planned:
+        request = ResearchInput.model_validate(ctx.input)
+        context = await matter_context(
+            ctx,
+            self._s.database,
+            (ContextRole.RESEARCHER, request.question),
+            request.conversation_id,
+        )
+        prompt = self._gateway.prompts.render(
+            "research_planner", {"question": request.question, "context": context.render()}
+        )
+        content = {
+            "question": request.question,
+            "prompt_hash": prompt.content_hash,
+            "rendered_sha256": sha256_text(prompt.system + prompt.user),
+            "matter_context": context.summary(),
+        }
+        ctx.record(ContextPackage(prompt_key=prompt.key, evidence_ids=(), content=content))
         await ctx.checkpoint()
-        return await self._gateway.generate(prompt, ResearchPlan, ctx.budget)
+        plan = await self._gateway.generate(prompt, ResearchPlan, ctx.budget)
+        return Planned(
+            issues=plan.issues,
+            queries=plan.queries,
+            context_version=context.context_version,
+            context_shown=len(context.entries),
+            context_omitted=dict(Counter(o.reason.value for o in context.omitted)),
+        )
 
     async def retrieve(self, ctx: StepContext) -> Retrieved:
         request = ResearchInput.model_validate(ctx.input)
-        queries = [request.question, *ctx.output("plan", ResearchPlan).queries]
+        queries = [request.question, *ctx.output("plan", Planned).queries]
         await ctx.checkpoint()
         passages, trace = await self._s.retrieval.retrieve(
             queries, ctx.snapshot_id, request.filters, ctx.tenant_id
@@ -200,7 +239,12 @@ class ResearchSteps:
             unsupported_concerns=challenge.unsupported_concerns,
             retrieval_failures={method.value: reason for method, reason in failures.items()},
             omitted_evidence=synthesis.omitted_evidence,
+            matter_context=_context_note(ctx.output("plan", Planned)),
         )
+
+
+def _context_note(plan: Planned) -> str:
+    return context_note(plan.context_version, plan.context_shown, plan.context_omitted)
 
 
 def status_counts(assertions: list[VerifiedAssertion]) -> dict[str, int]:

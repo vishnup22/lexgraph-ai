@@ -160,6 +160,8 @@ packages/lexgraph/src/lexgraph/   deterministic core library        (allowed lex
   security/     users, sessions, roles, matters, audit log           (common, persistence)
   workflows/    persistent engine, leases, approval gates            (common, persistence, gateway,
                                                                         security)
+  context/      matter context items, assembly, conversations        (common, persistence, security,
+                                                                        workflows)
   evaluation/   benchmarks, metrics, retrieval ablations             (common, citations, retrieval,
                                                                         verification)
   agents/       research and brief-verification workflows            (see test_architecture.py)
