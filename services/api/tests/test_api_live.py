@@ -56,7 +56,13 @@ class MinimalModel:
 
     async def complete(self, route: ModelRoute, request: ChatRequest) -> ChatResult:
         if "You plan legal research" in request.system:
-            body: dict[str, Any] = {"issues": ["issue"], "queries": ["evaluation documented"]}
+            body: dict[str, Any] = {
+                "issues": [{"issue": "issue", "queries": ["evaluation documented"]}]
+            }
+        elif "You search for authority adverse" in request.system or (
+            "You refine legal research" in request.system
+        ):
+            body = {"queries": []}
         else:
             body = {"assertions": [], "unanswered": ["not determinable from mock"]}
         return ChatResult(

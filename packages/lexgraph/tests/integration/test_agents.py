@@ -118,27 +118,48 @@ def _relations(blocks: list[tuple[str, str]]) -> dict[str, object]:
     }
 
 
+_FLAT_PLAN = {  # research v1 planner (MOCK)
+    "issues": ["Was the evaluation documented?"],
+    "queries": ["evaluation documented record"],
+}
+
+
 class RuleBasedModel:
     """MOCK chat backend (see module docstring)."""
 
     def __init__(self) -> None:
         self.calls: list[str] = []
         self.planner_prompts: list[str] = []
+        # Research v2 (MOCK): the issue plan, contrary queries and follow-up queries per call.
+        self.plan: dict[str, object] = {
+            "issues": [
+                {
+                    "issue": "Was the evaluation documented?",
+                    "queries": ["evaluation documented record"],
+                }
+            ]
+        }
+        self.contrary: dict[str, object] = {
+            "queries": [{"issue": 0, "query": "evaluation adequately documented despite gaps"}]
+        }
+        self.follow_ups: list[list[str] | None] = [["agency evaluation record contemporaneous"]]
         # Called before a synthesis call: lets a test change state while a run is mid-flight.
         self.before_synthesis: Callable[[], Awaitable[None]] | None = None
+        # Called once before answering a call of that role (e.g. "contrary"), mid-run.
+        self.before: dict[str, Callable[[], Awaitable[None]]] = {}
 
     async def complete(self, route: ModelRoute, request: ChatRequest) -> ChatResult:
         system, user = request.system, request.user
         blocks = _blocks(user)
         if "You plan legal research" in system:
             self.planner_prompts.append(user)
-            role, body = (
-                "planner",
-                {
-                    "issues": ["Was the evaluation documented?"],
-                    "queries": ["evaluation documented record"],
-                },
-            )
+            role, body = "planner", self.plan if "for each issue" in system else _FLAT_PLAN
+        elif "You search for authority adverse" in system:
+            role, body = "contrary", self.contrary
+        elif "You refine legal research" in system:
+            queries = self.follow_ups.pop(0) if self.follow_ups else []
+            # None: a schema-invalid answer (MOCK failure of the follow-up planner).
+            role, body = "follow_up", {"queries": queries} if queries is not None else {"x": 1}
         elif "You draft research findings" in system:
             if self.before_synthesis is not None:
                 await self.before_synthesis()
@@ -186,6 +207,9 @@ class RuleBasedModel:
             # A brief that repeats its ground yields the same assertion twice (MOCK rule).
             repeats = 2 if "We repeat this ground." in user else 1
             role, body = "extractor", {"assertions": [assertion] * repeats}
+        hook = self.before.pop(role, None)
+        if hook is not None:
+            await hook()
         self.calls.append(role)
         return ChatResult(
             text=json.dumps(body),
@@ -315,7 +339,12 @@ async def test_research_workflow_end_to_end(
     assert re.search(r"Retrieval returned \d+ passages from \d+ documents; \d+ passages", note)
     assert report["disclaimer"].startswith("DRAFT")
     assert all(not a["human_validated"] for a in report["assertions"])
-    assert model.calls == ["planner", "synthesizer", "verifier", "opposing"]
+    # Research v2 (LEX-006): one issue, sufficient after the first pass, so no follow-up.
+    assert model.calls == ["planner", "contrary", "synthesizer", "verifier", "opposing"]
+    assert [i["sufficient"] for i in report["issues"]] == [True]
+    assert report["passes"] == 1
+    assert report["not_researched"] == []
+    assert outputs["follow_up_1"]["skipped_reason"] is not None
 
 
 async def test_brief_workflow_and_policy(

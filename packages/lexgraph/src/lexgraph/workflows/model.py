@@ -7,6 +7,8 @@ models, and returns a typed output. A step may declare a human approval gate: th
 stops until an attorney approves that exact output.
 """
 
+import asyncio
+import contextlib
 import uuid
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
@@ -96,14 +98,34 @@ class StepContext:
     input: dict[str, Any]
     outputs: dict[str, Any]
     budget: Budget
-    # Re-checks that the run's creator may still run workflows on the matter; raises
-    # AuthorizationError if not. Steps call ``checkpoint`` before every retrieval, evidence
-    # load and model call, so revocation stops a run at the next such boundary.
+    # Re-checks that the run's creator may still run workflows on the matter and that the
+    # run was not cancelled; raises AuthorizationError or RunCancelledError. Steps call
+    # ``checkpoint`` before every retrieval, evidence load and model call, and ``guarded``
+    # re-checks during a model call, so revocation or cancellation stops a run promptly.
     authorize: Callable[[], Awaitable[None]]
     packages: list[ContextPackage] = field(default_factory=list)
 
     async def checkpoint(self) -> None:
+        """Raises AuthorizationError if access was revoked, RunCancelledError if the run was
+        cancelled: called before every retrieval, evidence load and model call."""
         await self.authorize()
+
+    async def guarded[T](self, operation: Awaitable[T], poll_seconds: float = 2.0) -> T:
+        """Await ``operation`` (a model call) while re-checking the run every
+        ``poll_seconds``: on revocation or cancellation the in-flight call is cancelled
+        (its connection closed) instead of being awaited to completion (LEX-006)."""
+        task = asyncio.ensure_future(operation)
+        try:
+            while True:
+                done, _pending = await asyncio.wait({task}, timeout=poll_seconds)
+                if done:
+                    return task.result()
+                await self.checkpoint()
+        finally:
+            if not task.done():
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
 
     def output[T: BaseModel](self, step_name: str, model: type[T]) -> T:
         """A completed earlier step's output, re-validated against its model."""
@@ -143,6 +165,13 @@ class WorkflowDefinition:
     # Checks validated input before the run, and so its input, is persisted (e.g. the data
     # classification of an upload). Raises to refuse the run.
     admit: Callable[[BaseModel], None] | None = None
+    # Earlier versions whose runs may still be pending: resumed with their own steps.
+    previous: Sequence["WorkflowDefinition"] = ()
+
+    def for_version(self, version: int) -> "WorkflowDefinition | None":
+        if version == self.version:
+            return self
+        return next((d for d in self.previous if d.version == version), None)
 
     def __post_init__(self) -> None:
         names = [s.name for s in self.steps]

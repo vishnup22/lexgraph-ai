@@ -102,6 +102,27 @@ export interface Counterargument {
   supported: boolean;
 }
 
+/** One researched issue (research v2): coverage is computed deterministically. */
+export interface IssueState {
+  index: number;
+  issue: string;
+  queries: string[];
+  paragraph_ids: string[];
+  documents: string[];
+  failures: string[];
+  sufficient: boolean;
+  reason: string;
+  exhausted: boolean;
+}
+
+/** A passage found only by contrary-authority queries: possibly adverse, not verified. */
+export interface ContraryFinding {
+  issue: number;
+  paragraph_id: string;
+  document_id: string;
+  title: string;
+}
+
 /** The gated report step output (research or brief workflow). */
 export interface Report {
   question?: string;
@@ -116,6 +137,13 @@ export interface Report {
   retrieval_failures?: Record<string, string>;
   omitted_evidence?: string[];
   disclaimer: string;
+  // Research v2 only.
+  issues?: IssueState[];
+  not_researched?: string[];
+  passes?: number;
+  contrary_candidates?: ContraryFinding[];
+  quality_flags?: string[];
+  evidence_beyond_limit?: string[];
 }
 
 export interface CitationView {

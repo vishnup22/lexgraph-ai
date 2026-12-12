@@ -45,7 +45,9 @@ class ModelCallRecord(BaseModel):
 
 @dataclass(slots=True)
 class Budget:
-    """Per-workflow execution budget. Checked before each call, charged after it."""
+    """Per-workflow execution budget. A call reserves a slot before it is sent and is
+    charged after it returns, so concurrent calls in one step cannot overrun the call limit
+    (LEX-006 review). Token limits are checked against what was consumed."""
 
     max_calls: int
     max_input_tokens: int
@@ -54,9 +56,10 @@ class Budget:
     input_tokens: int = 0
     output_tokens: int = 0
     records: list[ModelCallRecord] = field(default_factory=list)
+    in_flight: int = 0  # reserved, not yet charged; never persisted
 
     def check(self) -> None:
-        if self.calls >= self.max_calls:
+        if self.calls + self.in_flight >= self.max_calls:
             raise BudgetExceededError(f"model call budget exhausted ({self.max_calls} calls)")
         if self.input_tokens >= self.max_input_tokens:
             raise BudgetExceededError("input token budget exhausted")
@@ -111,7 +114,11 @@ class ModelGateway:
             request = ChatRequest(
                 system=prompt.system, user=user, json_schema=schema, schema_name=output.__name__
             )
-            result = await self._backend.complete(route, request)
+            budget.in_flight += 1  # reserved with the check: no await in between
+            try:
+                result = await self._backend.complete(route, request)
+            finally:
+                budget.in_flight -= 1
             parsed, error = _validate(result.text, output)
             budget.charge(_record(prompt, request, result, error))
             if parsed is not None:
