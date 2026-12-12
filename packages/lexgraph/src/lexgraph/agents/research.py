@@ -21,9 +21,8 @@ from lexgraph.agents.verify import (
 from lexgraph.gateway.gateway import ModelGateway
 from lexgraph.persistence.corpus import CorpusRepository
 from lexgraph.persistence.database import Database
-from lexgraph.persistence.snapshots import SnapshotRepository
 from lexgraph.retrieval.pipeline import RetrievalPipeline
-from lexgraph.retrieval.types import MetadataFilter, RetrievalTrace
+from lexgraph.retrieval.types import MetadataFilter, RetrievalTrace, SearchCoverage
 from lexgraph.verification.lookup import SnapshotDecisionLookup
 from lexgraph.verification.support import check_support
 from lexgraph.workflows.model import StepContext, StepSpec, WorkflowDefinition
@@ -186,13 +185,14 @@ class ResearchSteps:
         assertions = ctx.output("verify", Verification).assertions
         synthesis = ctx.output("synthesize", Synthesis)
         challenge = ctx.output("challenge", Challenge)
-        failures = ctx.output("retrieve", Retrieved).trace.failures
-        versions = len(await SnapshotRepository(self._s.database).version_ids(ctx.snapshot_id))
+        trace = ctx.output("retrieve", Retrieved).trace
+        failures = trace.failures
+        examined = len(synthesis.evidence_ids)
         return ResearchReport(
             question=ResearchInput.model_validate(ctx.input).question,
             snapshot_id=ctx.snapshot_id,
-            corpus_versions=versions,
-            coverage_note=coverage_note(ctx.snapshot_id, versions),
+            corpus_versions=trace.coverage.snapshot_versions,
+            coverage_note=coverage_note(ctx.snapshot_id, trace.coverage, examined),
             status_counts=status_counts(assertions),
             assertions=assertions,
             unanswered=synthesis.findings.unanswered,
@@ -207,10 +207,26 @@ def status_counts(assertions: list[VerifiedAssertion]) -> dict[str, int]:
     return {s.value: sum(a.status is s for a in assertions) for s in AssertionStatus}
 
 
-def coverage_note(snapshot_id: int, versions: int) -> str:
+def coverage_note(snapshot_id: int, coverage: SearchCoverage | None, examined: int) -> str:
+    """What was searched, returned and examined, kept distinct: the eligible corpus was
+    searched through indexes, not read; only the passages supplied to the analysis were
+    examined. Counts only PUBLIC versions (the only ones retrieval may return)."""
+    absence = "Absence of an authority here is not evidence that none exists."
+    if coverage is None:
+        return f"No corpus search was run against snapshot {snapshot_id}. {absence}"
+    eligible = f"{coverage.eligible_versions} of {coverage.snapshot_versions}"
+    limited = (
+        "Graph expansion stopped at its page limit; related passages may not have been considered. "
+        if coverage.graph_scan_limited
+        else ""
+    )
     return (
-        f"Searched corpus snapshot {snapshot_id} ({versions} document versions) only. "
-        "Absence of an authority here is not evidence that none exists."
+        f"Eligible corpus: {eligible} shared document versions in snapshot {snapshot_id}"
+        f"{'' if coverage.eligible_versions == coverage.snapshot_versions else ' (after filters)'}"
+        ", searched through indexes, not read in full. "
+        f"Retrieval returned {coverage.returned_passages} passages from "
+        f"{coverage.returned_documents} documents; {examined} passages were examined in the "
+        f"analysis. {limited}{absence}"
     )
 
 

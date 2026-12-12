@@ -172,7 +172,7 @@ tested only with labelled MOCK backends.
   profile, CI jobs for datastores and the frontend. A local stack smoke test passed
   (`DEPLOYMENT.md`). No cloud deployment (OPEN-7). OpenTelemetry not wired.
 
-### LEX-001 — Accuracy and security remediation (final review passed; merged to develop)
+### LEX-001 — Accuracy and security remediation (merged to `develop`, PR #1)
 Audit findings F1, F2, F3, F4, F6, F7, F14 and F15 were each confirmed against the code and
 remediated with regression and adversarial tests; per-finding detail, behavior changes and
 remaining limitations are in `REMEDIATION.md`. The owner provisionally approved the first
@@ -190,6 +190,19 @@ actor-less events are audited under the tenant. A final independent review found
 two P1 defects (a fabricated docket listed beside a real one; a model "contradicted" verdict
 without verified evidence). Accuracy on real legal text is unmeasured. Remaining
 limitations are assigned to future phases in `REMEDIATION.md`.
+
+### LEX-002 — Retrieval intelligence (focused review done 2026-12-12; owner-approved for integration into `develop`)
+Enhances the existing WP05 retrieval pipeline in place. Each search first works out what
+it may see: the snapshot's PUBLIC versions that the metadata filter admits. Every method
+applies that before its top-k (dense search inside the vector index). The graph is read in
+filtered pages, so withheld entries cannot use up the budget. Passages carry their source
+offsets and text hash. Traces record coverage. Index reconciliation ignores and purges
+legacy non-PUBLIC entries. New, all optional: jurisdiction filter, per-method fusion
+weights, per-method scores, a cited-authority hop, surrounding-paragraph context, and
+deduplication. The audit text of F5 was not supplied; LEX-002 addresses the retrieval
+findings recorded from the LEX-001 review instead. Details and limitations: `REMEDIATION.md`.
+Accuracy effects are unmeasured (synthetic fixtures and test-double embeddings only).
+The full agentic research loop is LEX-006.
 
 ### WP17 — End-to-end acceptance (blocked)
 Needs: (1) an authorized real corpus (OPEN-2); (2) approved model providers and budget
@@ -259,3 +272,5 @@ further government sources were accessed afterwards.
 | 2026-12-09 | LEX-001 (uncommitted, pending review) | Audit findings F1–F4, F6, F7, F14, F15 confirmed against the code and remediated (`REMEDIATION.md`). Final local run with integration required: 393 Python tests pass (352 before), 0 skipped, total coverage 97.91%; ruff, mypy strict, vulture, pip-audit clean. Web: tsc, ESLint, Prettier clean; 10 unit and 5 MOCKED-API Playwright tests pass. Two existing tests encoded the defects and were corrected with inline justification (substitution "[the protester's]" accepted as EDITED; a fixture record titled "Beta" for a citation naming "Placeholder Analytics Corp."); one fixture title was corrected; a shared login rate limiter was isolated per test. Found during the work: invalid workflow payloads returned 500 (now 422). |
 | 2026-12-09 | LEX-001 second pass (uncommitted, pending review) | Seven owner concerns addressed (`REMEDIATION.md`): graph neighbor view checks every corpus reference at read time; whole-name case identity with NAME_AMBIGUOUS; all interior omissions ALTERED and qualification-dropping fragments TRUNCATED, with context from the whole paragraph; substantial-quotation rule for positive statuses; INTEGRITY_FAILURE separated from verdicts; re-authorization before every retrieval, evidence load, model call and output write; deployment budget ceiling within the hard ceilings. Final local run with integration required: 428 Python tests pass, 0 skipped, total coverage 97.98%; ruff, mypy strict, vulture, pip-audit, pre-commit (incl. gitleaks) clean. Web: tsc, ESLint, Prettier clean; 10 unit and 5 MOCKED-API Playwright tests pass; pnpm audit clean. Existing tests changed with inline justification: quotation tests that relied on omissions or fragments now expect ALTERED/TRUNCATED or quote whole sentences; the integration mock model quotes whole sentences; a fabricated assertion expects `integrity_failure`; one entity-designator case is NAME_AMBIGUOUS; synthetic dev gold label q-3 changed to not verified. Also fixed: a leading ellipsis was treated as an interior omission; the unused `WorkflowEngine` `lease` parameter was removed. |
 | 2026-12-09 | LEX-001 final review | Independent read-only reviewer over the full branch diff (428 tests passing at review). Fixed the two P1 findings and three P2 findings (interpretive graph nodes fail closed; Decision labels shown by key; attribution/rejection words flagged). 434 Python tests pass, total coverage 98.02%; ruff, mypy, vulture clean. Remaining limitations assigned to LEX-002, LEX-006, LEX-012, the ontology phase and the evaluation phase in `REMEDIATION.md`. Owner-approved: commit, push, PR into `develop`, merge after CI. |
+| 2026-12-09 | LEX-001 merged; LEX-002 implemented (uncommitted) | LEX-001 committed as `6aff410` and merged to `develop` through PR #1. CI passed on the PR and on `develop`; `main` is unchanged (`1b294ac`). `feature/lex-002-retrieval-intelligence` was created from `develop`. LEX-002 retrieval changes are listed in `REMEDIATION.md`. Stopped at the review boundary: nothing committed or pushed. |
+| 2026-12-12 | LEX-002 focused review (uncommitted, awaiting approval) | Recovered state: LEX-001 merged (PR #1, CI green on `develop`); LEX-002 uncommitted on `feature/lex-002-retrieval-intelligence`; no `PHASES.md` exists and no phase after LEX-002 is defined in the repository. Read-only review of the full LEX-002 diff found three P2 coverage-reporting defects (brief coverage double-counted returned passages; brief merge dropped a later search's graph-scan limit and counters; a limited graph scan was not disclosed in the coverage note), one P3 (CLI hid irreversible index purges) and a stale limitation note; all fixed with regression tests (`REMEDIATION.md`). Validation with integration required (PostgreSQL, Neo4j, Qdrant live): 456 Python tests pass, 0 skipped, total coverage 98.16%; ruff, mypy strict, vulture, pip-audit clean. Web: tsc, ESLint, Prettier clean, 10 unit tests pass (Playwright not re-run: the only web change is a type addition). Nothing committed or pushed. |

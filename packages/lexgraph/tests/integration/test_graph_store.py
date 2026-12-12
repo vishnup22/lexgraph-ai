@@ -158,14 +158,18 @@ def _holding(key: str, issue: str, paragraph_id: str) -> tuple[Node, Edge]:
     return node, edge
 
 
-async def _legacy_confidential(database: Database, make_source: SourceFactory) -> AcceptedDocument:
+async def _legacy_confidential(
+    database: Database, make_source: SourceFactory, key: str | None = None
+) -> AcceptedDocument:
     """A CONFIDENTIAL decision stored before LEX-001 (written directly, bypassing the
     repository, which now refuses it)."""
     permissive = NormalizationConfig(
         policy=ClassificationPolicy(max_classification=DataClassification.PRIVILEGED)
     )
     text = (FIXTURES / "decision_beta.txt").read_text(encoding="utf-8")
-    source = make_source(text, source_key=_key(), classification=DataClassification.CONFIDENTIAL)
+    source = make_source(
+        text, source_key=key or _key(), classification=DataClassification.CONFIDENTIAL
+    )
     secret = normalize_source(source, permissive)
     assert isinstance(secret, AcceptedDocument)
     document_id = secret.version.document_id
@@ -258,3 +262,24 @@ async def test_neighbor_view_withholds_non_public_documents(
     structure = await shared_neighbors(graph, corpus, public_id, Direction.OUT, limit=500)
     assert "test-bad-paragraph" not in {n.node.key for n in structure}
     assert len(structure) == len(public.version.paragraphs)
+
+
+async def test_withheld_neighbors_do_not_use_up_the_page(
+    database: Database, graph: Neo4jGraphStore, alpha_text: str, make_source: SourceFactory
+) -> None:
+    """LEX-002 (audit: graph pagination): withheld neighbors that sort first used to fill
+    the page, so the view showed nothing although disclosable neighbors existed."""
+    corpus = CorpusRepository(database)
+    public = _accepted(make_source, alpha_text, _key())
+    await corpus.store_accepted(public)
+    # "A-..." sorts before every "B-..." key, so its paragraphs come first in each page.
+    secret = await _legacy_confidential(database, make_source, f"A-{uuid.uuid4().hex[:8]}")
+    for doc in (public, secret):
+        nodes, edges = decision_graph(doc.version, doc.citations, lambda _k: None, NOW)
+        await graph.replace_document_graph(doc.version.document_id, nodes, edges)
+    authority = "far:15.305(a)"  # cited by both decisions
+    first = await graph.neighbors(authority, Direction.IN, [RelationType.CITES], limit=1)
+    assert first[0].node.key.startswith(secret.version.version_id)
+    shown = await shared_neighbors(graph, corpus, authority, Direction.IN, limit=1)
+    assert len(shown) == 1
+    assert not shown[0].node.key.startswith(secret.version.version_id)

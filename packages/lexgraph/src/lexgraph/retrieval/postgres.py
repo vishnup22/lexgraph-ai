@@ -1,6 +1,10 @@
-"""PostgreSQL-backed retrieval: lexical full-text search, exact citation lookup, and passage
-loading. Every query is restricted to one corpus snapshot; loading re-checks membership so
-stale entries from derived indexes are dropped and counted, never served.
+"""PostgreSQL-backed retrieval: lexical full-text search, exact citation lookup, multi-hop
+cited-authority search, eligibility and coverage queries, passage and context loading.
+
+Every query is restricted to one corpus snapshot and to PUBLIC versions, and applies the
+metadata filter in SQL before its LIMIT, so ineligible rows never consume the top-k.
+Loading re-checks membership so stale entries from derived indexes are dropped and
+counted, never served.
 """
 
 from collections.abc import Sequence
@@ -13,7 +17,13 @@ from lexgraph.citations.patterns import CitationKind
 from lexgraph.documents.model import ParagraphKind
 from lexgraph.persistence.corpus import SHARED_CORPUS_CLASSIFICATION
 from lexgraph.persistence.database import Database
-from lexgraph.retrieval.types import Hit, MetadataFilter, Passage, RetrievalMethod
+from lexgraph.retrieval.types import (
+    ContextParagraph,
+    Hit,
+    MetadataFilter,
+    Passage,
+    RetrievalMethod,
+)
 
 _AUTHORITY_KINDS = frozenset(
     {
@@ -27,12 +37,19 @@ _AUTHORITY_KINDS = frozenset(
 )
 
 
-def _filter_sql(flt: MetadataFilter) -> tuple[sql.Composed, list[Any]]:
-    clauses = [sql.SQL("p.kind = ANY(%s)")]
-    params: list[Any] = [[k.value for k in flt.paragraph_kinds]]
+def _filter_sql(flt: MetadataFilter, *, paragraphs: bool = True) -> tuple[sql.Composed, list[Any]]:
+    """SQL for ``flt`` over ``v`` (versions) and, if ``paragraphs``, ``p`` (paragraphs)."""
+    clauses: list[sql.Composable] = [sql.SQL("TRUE")]
+    params: list[Any] = []
+    if paragraphs:
+        clauses.append(sql.SQL("p.kind = ANY(%s)"))
+        params.append([k.value for k in flt.paragraph_kinds])
     if flt.tribunals:
         clauses.append(sql.SQL("v.tribunal = ANY(%s)"))
         params.append(list(flt.tribunals))
+    if flt.jurisdictions:
+        clauses.append(sql.SQL("v.jurisdiction = ANY(%s)"))
+        params.append(list(flt.jurisdictions))
     if flt.document_types:
         clauses.append(sql.SQL("v.document_type = ANY(%s)"))
         params.append(list(flt.document_types))
@@ -113,6 +130,65 @@ class PostgresRetrieval:
             for i, r in enumerate(rows, start=1)
         ]
 
+    async def cited_authority(
+        self, seeds: Sequence[str], query: str, snapshot_id: int, flt: MetadataFilter, k: int
+    ) -> list[Hit]:
+        """One hop: paragraphs of the GAO decisions that ``seeds`` cite, matching ``query``."""
+        if not seeds:
+            return []
+        where, params = _filter_sql(flt)
+        statement = sql.SQL(
+            "WITH cited AS (SELECT array_agg(DISTINCT upper(split_part(c.citation_key, ':', 2)))"
+            " AS dockets FROM citations c WHERE c.paragraph_id = ANY(%s)"
+            " AND c.citation_key LIKE 'gao:%%')"
+            " SELECT p.paragraph_id, ts_rank_cd(p.search_vector, q) AS score{join},"
+            " websearch_to_tsquery('english', %s) q, cited"
+            " WHERE v.docket_numbers && cited.dockets AND p.paragraph_id <> ALL(%s)"
+            " AND p.search_vector @@ q AND {where}"
+            " ORDER BY score DESC, p.paragraph_id LIMIT %s"
+        ).format(join=_SNAPSHOT_JOIN, where=where)
+        values = [list(seeds), snapshot_id, query, list(seeds), *params, k]
+        async with self._db.transaction() as conn:
+            rows = await (await conn.execute(statement, values)).fetchall()
+        return [
+            Hit(
+                paragraph_id=r["paragraph_id"],
+                method=RetrievalMethod.CITED_AUTHORITY,
+                rank=i,
+                score=float(r["score"]),
+            )
+            for i, r in enumerate(rows, start=1)
+        ]
+
+    async def scope(self, snapshot_id: int, flt: MetadataFilter) -> tuple[list[str], int]:
+        """Versions the filter admits in the snapshot, and the snapshot's PUBLIC version
+        count (paragraph kinds are not a version property and are applied per paragraph)."""
+        where, params = _filter_sql(flt, paragraphs=False)
+        statement = sql.SQL(
+            "SELECT v.version_id, ({where}) AS eligible FROM document_versions v"
+            " JOIN snapshot_versions s ON s.version_id = v.version_id AND s.snapshot_id = %s"
+            " WHERE v.classification = {classification} ORDER BY v.version_id"
+        ).format(where=where, classification=sql.Literal(int(SHARED_CORPUS_CLASSIFICATION)))
+        async with self._db.transaction() as conn:
+            rows = await (await conn.execute(statement, [*params, snapshot_id])).fetchall()
+        return [r["version_id"] for r in rows if r["eligible"]], len(rows)
+
+    async def eligible_paragraphs(
+        self, paragraph_ids: Sequence[str], snapshot_id: int, flt: MetadataFilter
+    ) -> set[str]:
+        """The given paragraphs that are in the snapshot, PUBLIC and admitted by ``flt``."""
+        if not paragraph_ids:
+            return set()
+        where, params = _filter_sql(flt)
+        statement = sql.SQL(
+            "SELECT p.paragraph_id{join} WHERE p.paragraph_id = ANY(%s) AND {where}"
+        ).format(join=_SNAPSHOT_JOIN, where=where)
+        async with self._db.transaction() as conn:
+            rows = await (
+                await conn.execute(statement, [snapshot_id, list(paragraph_ids), *params])
+            ).fetchall()
+        return {r["paragraph_id"] for r in rows}
+
     async def load_passages(
         self, paragraph_ids: Sequence[str], snapshot_id: int
     ) -> tuple[dict[str, Passage], int]:
@@ -121,24 +197,71 @@ class PostgresRetrieval:
             return {}, 0
         statement = sql.SQL(
             "SELECT p.paragraph_id, p.version_id, v.document_id, v.title, v.decision_date,"
-            " p.kind, p.text{join} WHERE p.paragraph_id = ANY(%s)"
+            " v.tribunal, v.jurisdiction, v.document_type, p.kind, p.text, p.ordinal,"
+            " p.start_offset, p.end_offset, p.text_sha256{join} WHERE p.paragraph_id = ANY(%s)"
         ).format(join=_SNAPSHOT_JOIN)
         async with self._db.transaction() as conn:
             rows = await (
                 await conn.execute(statement, [snapshot_id, list(paragraph_ids)])
             ).fetchall()
-        passages = {
-            r["paragraph_id"]: Passage(
-                paragraph_id=r["paragraph_id"],
-                version_id=r["version_id"],
-                document_id=r["document_id"],
-                title=r["title"],
-                decision_date=r["decision_date"],
-                kind=ParagraphKind(r["kind"]),
-                text=r["text"],
-                fused_score=0.0,
-                method_ranks={},
-            )
-            for r in rows
-        }
+        passages = {r["paragraph_id"]: _passage(r) for r in rows}
         return passages, len(set(paragraph_ids) - passages.keys())
+
+    async def surrounding(
+        self, passages: Sequence[Passage], window: int, snapshot_id: int
+    ) -> dict[str, list[ContextParagraph]]:
+        """Up to ``window`` paragraphs before and after each passage, in document order."""
+        if not passages or window < 1:
+            return {}
+        statement = sql.SQL(
+            "SELECT t.paragraph_id AS hit, p.paragraph_id, p.ordinal, p.kind, p.start_offset,"
+            " p.end_offset, p.text{join}"
+            " JOIN unnest(%s::text[], %s::text[], %s::int[]) AS t(paragraph_id, version_id,"
+            " ordinal) ON p.version_id = t.version_id AND p.paragraph_id <> t.paragraph_id"
+            " AND p.ordinal BETWEEN t.ordinal - %s AND t.ordinal + %s"
+            " ORDER BY t.paragraph_id, p.ordinal"
+        ).format(join=_SNAPSHOT_JOIN)
+        values = [
+            snapshot_id,
+            [p.paragraph_id for p in passages],
+            [p.version_id for p in passages],
+            [p.ordinal for p in passages],
+            window,
+            window,
+        ]
+        async with self._db.transaction() as conn:
+            rows = await (await conn.execute(statement, values)).fetchall()
+        context: dict[str, list[ContextParagraph]] = {}
+        for r in rows:
+            context.setdefault(r["hit"], []).append(
+                ContextParagraph(
+                    paragraph_id=r["paragraph_id"],
+                    ordinal=r["ordinal"],
+                    kind=ParagraphKind(r["kind"]),
+                    start=r["start_offset"],
+                    end=r["end_offset"],
+                    text=r["text"],
+                )
+            )
+        return context
+
+
+def _passage(r: dict[str, Any]) -> Passage:
+    return Passage(
+        paragraph_id=r["paragraph_id"],
+        version_id=r["version_id"],
+        document_id=r["document_id"],
+        title=r["title"],
+        decision_date=r["decision_date"],
+        kind=ParagraphKind(r["kind"]),
+        text=r["text"],
+        fused_score=0.0,
+        method_ranks={},
+        ordinal=r["ordinal"],
+        start=r["start_offset"],
+        end=r["end_offset"],
+        text_sha256=r["text_sha256"],
+        tribunal=r["tribunal"],
+        jurisdiction=r["jurisdiction"],
+        document_type=r["document_type"],
+    )

@@ -147,6 +147,9 @@ class SearchHit(BaseModel):
     title: str
     decision_date: date | None
     text: str
+    start: int  # offsets of ``text`` in the version's original text
+    end: int
+    text_sha256: str
     fused_score: float
     methods: dict[str, int]
 
@@ -178,6 +181,9 @@ async def search(
             title=p.title,
             decision_date=p.decision_date,
             text=p.text,
+            start=p.start,
+            end=p.end,
+            text_sha256=p.text_sha256,
             fused_score=p.fused_score,
             methods={m.value: r for m, r in p.method_ranks.items()},
         )

@@ -5,6 +5,12 @@ holds and with which model. ``reconcile`` reports missing, model-mismatched and 
 versions; ``sync`` indexes what is missing or mismatched. Writes go to the index first and
 are recorded afterwards, so a crash between the two is repaired by the next sync (upserts
 are idempotent: point ids and edge ids are deterministic).
+
+Only PUBLIC versions are indexed (the shared corpus). Non-PUBLIC versions in a snapshot are
+not reported missing; non-PUBLIC versions an index still holds from before LEX-001 are
+reported ``withheld`` and purged by sync: vectors per version, and the graph structure of a
+document that has no PUBLIC version at all (paragraphs that carry interpretive edges are
+kept for human review, as ``replace_document_graph`` always does).
 """
 
 from dataclasses import dataclass, field
@@ -14,11 +20,12 @@ from enum import StrEnum
 from lexgraph.ingestion.citations import extract_version_citations
 from lexgraph.ontology.deterministic import decision_graph
 from lexgraph.ontology.store import GraphStore
-from lexgraph.persistence.corpus import CorpusRepository
+from lexgraph.persistence.corpus import SHARED_CORPUS_CLASSIFICATION, CorpusRepository
 from lexgraph.persistence.database import Database
-from lexgraph.retrieval.dense import EmbeddingClient, VectorIndex, VectorPoint
+from lexgraph.retrieval.dense import VECTOR_PAYLOAD, EmbeddingClient, VectorIndex, VectorPoint
 
 GRAPH_MODEL = "deterministic-graph@1"
+_PUBLIC = int(SHARED_CORPUS_CLASSIFICATION)
 
 
 class IndexName(StrEnum):
@@ -31,15 +38,17 @@ class IndexStatus:
     missing: list[str]
     model_mismatch: list[str]
     extra: list[str]
+    withheld: list[str] = field(default_factory=list)  # indexed, but not PUBLIC
 
     @property
     def consistent(self) -> bool:
-        return not (self.missing or self.model_mismatch)
+        return not (self.missing or self.model_mismatch or self.withheld)
 
 
 @dataclass(slots=True)
 class SyncReport:
     indexed: list[str] = field(default_factory=list)
+    purged: list[str] = field(default_factory=list)  # non-PUBLIC versions removed
 
 
 class IndexState:
@@ -51,10 +60,20 @@ class IndexState:
             rows = await (
                 await conn.execute(
                     "SELECT s.version_id, i.index_model FROM snapshot_versions s"
+                    " JOIN document_versions v"
+                    "  ON v.version_id = s.version_id AND v.classification = %s"
                     " LEFT JOIN indexed_versions i"
                     "  ON i.version_id = s.version_id AND i.index_name = %s"
                     " WHERE s.snapshot_id = %s ORDER BY s.version_id",
-                    (index.value, snapshot_id),
+                    (_PUBLIC, index.value, snapshot_id),
+                )
+            ).fetchall()
+            withheld = await (
+                await conn.execute(
+                    "SELECT i.version_id FROM indexed_versions i JOIN document_versions v"
+                    " ON v.version_id = i.version_id"
+                    " WHERE i.index_name = %s AND v.classification <> %s ORDER BY i.version_id",
+                    (index.value, _PUBLIC),
                 )
             ).fetchall()
             extra = await (
@@ -70,7 +89,32 @@ class IndexState:
             missing=[r["version_id"] for r in rows if r["index_model"] is None],
             model_mismatch=[r["version_id"] for r in rows if r["index_model"] not in (None, model)],
             extra=[r["version_id"] for r in extra],
+            withheld=[r["version_id"] for r in withheld],
         )
+
+    async def forget(self, index: IndexName, version_ids: list[str]) -> None:
+        async with self._db.transaction() as conn:
+            await conn.execute(
+                "DELETE FROM indexed_versions WHERE index_name = %s AND version_id = ANY(%s)",
+                (index.value, version_ids),
+            )
+
+    async def without_public_version(self, version_ids: list[str]) -> dict[str, list[str]]:
+        """Documents of ``version_ids`` that have no PUBLIC version, with those versions."""
+        async with self._db.transaction() as conn:
+            rows = await (
+                await conn.execute(
+                    "SELECT v.document_id, v.version_id FROM document_versions v"
+                    " WHERE v.version_id = ANY(%s) AND NOT EXISTS (SELECT 1 FROM"
+                    "  document_versions w WHERE w.document_id = v.document_id"
+                    "  AND w.classification = %s) ORDER BY 1, 2",
+                    (version_ids, _PUBLIC),
+                )
+            ).fetchall()
+        documents: dict[str, list[str]] = {}
+        for row in rows:
+            documents.setdefault(row["document_id"], []).append(row["version_id"])
+        return documents
 
     async def record(self, index: IndexName, version_id: str, model: str, count: int) -> None:
         async with self._db.transaction() as conn:
@@ -100,6 +144,11 @@ class IndexState:
         return mapping
 
 
+def vector_model(embeddings: EmbeddingClient) -> str:
+    """What the vector index records per version: embedding model and payload schema."""
+    return f"{embeddings.model_id}+{VECTOR_PAYLOAD}"
+
+
 class Indexer:
     def __init__(self, database: Database, corpus: CorpusRepository) -> None:
         self._state = IndexState(database)
@@ -112,24 +161,27 @@ class Indexer:
     async def sync_vectors(
         self, snapshot_id: int, embeddings: EmbeddingClient, vectors: VectorIndex
     ) -> SyncReport:
-        status = await self._state.reconcile(IndexName.VECTOR, embeddings.model_id, snapshot_id)
+        model = vector_model(embeddings)
+        status = await self._state.reconcile(IndexName.VECTOR, model, snapshot_id)
         await vectors.ensure_collection(embeddings.dimensions)
-        await vectors.delete_versions(status.model_mismatch)
-        report = SyncReport()
+        await vectors.delete_versions([*status.model_mismatch, *status.withheld])
+        await self._state.forget(IndexName.VECTOR, status.withheld)
+        report = SyncReport(purged=list(status.withheld))
         for version in await self._corpus.load_versions([*status.missing, *status.model_mismatch]):
             texts = [p.text for p in version.paragraphs]
             vecs = await embeddings.embed(texts)
             await vectors.upsert(
                 [
                     VectorPoint(
-                        paragraph_id=p.paragraph_id, version_id=version.version_id, vector=v
+                        paragraph_id=p.paragraph_id,
+                        version_id=version.version_id,
+                        kind=p.kind,
+                        vector=v,
                     )
                     for p, v in zip(version.paragraphs, vecs, strict=True)
                 ]
             )
-            await self._state.record(
-                IndexName.VECTOR, version.version_id, embeddings.model_id, len(vecs)
-            )
+            await self._state.record(IndexName.VECTOR, version.version_id, model, len(vecs))
             report.indexed.append(version.version_id)
         return report
 
@@ -137,6 +189,11 @@ class Indexer:
         status = await self._state.reconcile(IndexName.GRAPH, GRAPH_MODEL, snapshot_id)
         resolution = await self._state.gao_resolution(snapshot_id)
         report = SyncReport()
+        purgeable = await self._state.without_public_version(status.withheld)
+        for document_id, version_ids in purgeable.items():
+            await graph.replace_document_graph(document_id, [], [])
+            await self._state.forget(IndexName.GRAPH, version_ids)
+            report.purged.extend(version_ids)
         now = datetime.now(UTC)
         for version in await self._corpus.load_versions([*status.missing, *status.model_mismatch]):
             occurrences = extract_version_citations(version)
