@@ -30,7 +30,7 @@ deployment, no spending.
 |---|---|---|---|---|
 | LEX-001 | Accuracy and security remediation | WP08, WP09, WP15 | — | merged (PR #1) |
 | LEX-002 | Semantic retrieval intelligence | WP05 | LEX-001 | merged (PR #2) |
-| LEX-003 | Semantic legal ontology | WP04 | LEX-002 | planned |
+| LEX-003 | Semantic legal ontology | WP04 | LEX-002 | merged (see PR) |
 | LEX-004 | Context engineering and management | WP11 | LEX-001 | planned |
 | LEX-005 | MCP gateway and architectural flexibility | WP06 | LEX-002 | planned |
 | LEX-006 | Agentic workflow orchestration | WP07, WP09, WP10 | LEX-002, LEX-004 | planned |

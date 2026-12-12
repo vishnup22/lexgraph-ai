@@ -31,7 +31,8 @@ the code is the specification and this file must be corrected.
 | `Regulation` | citation key, e.g. `far:15.305(a)` | deterministic | FAR/DFARS/C.F.R. |
 | `Statute` | citation key, e.g. `usc:31/3554(b)(1)` | deterministic | |
 | `UnresolvedAuthority` | citation key | deterministic | cited but not (yet) in the corpus |
-| `LegalIssue`, `Holding`, `Argument`, `MaterialFact` | generated id | machine or human | provisional until approved |
+| `LegalIssue` | `issue:<hash of normalized label>` | machine or human | shared across decisions only when normalized labels are identical |
+| `Holding`, `Argument`, `MaterialFact`, `Claim`, `Proposition`, `Outcome`, `Remedy` | `<type>:<version id>:<hash of normalized label>` | machine or human | version-pinned; provisional until approved |
 
 ## 3. Relations
 
@@ -45,6 +46,36 @@ the code is the specification and this file must be corrected.
 | `ADDRESSES` | Holding, Argument → LegalIssue | machine, human | yes | concerns the issue |
 | `INTERPRETS` | Holding → Regulation, Statute | machine, human | yes | the holding construes the provision |
 | `HAS_MATERIAL_FACT` | Decision → MaterialFact | machine, human | yes | the decision states the fact as found or undisputed |
+| `RAISES_CLAIM` | Decision → Claim (+ `party`) | machine, human | yes | a named party raised the claim or protest ground (not a finding) |
+| `RESOLVES` | Holding → Claim | machine, human | yes | the holding decides the claim |
+| `STATES_PROPOSITION` | Decision → Proposition | machine, human | yes | the tribunal states the proposition of law in its own voice |
+| `HAS_OUTCOME` | Decision → Outcome | machine, human | yes | the disposition, as the decision states it |
+| `ORDERS_REMEDY` | Decision → Remedy | machine, human | yes | corrective action or relief recommended or ordered |
+
+Only `ARGUES` and `RAISES_CLAIM` may (and must) name a party; every other relation is the
+tribunal's own and is refused if it names one (`PARTY_RELATIONS`).
+
+### Where interpretations live (LEX-003, ADR-0007)
+
+Interpretive relations are stored in PostgreSQL (`ontology_nodes`, `ontology_edges`), per
+tenant, attributed to the corpus version whose text evidences them. A read returns only
+items whose version is in the requested snapshot and is PUBLIC. Content is immutable
+(trigger); only the review columns change, by an attorney naming the item's content hash,
+and every decision is audited. `applies_from` is the decision date; an `as_of` read applies
+the applicability window. Approved `ADDRESSES` items power the optional `ontology` retrieval
+hop (evidence of approved items on the same legal issue). Neo4j holds only deterministic
+structure; interpretive nodes found there (written before LEX-003) stay withheld by the
+neighbor view.
+
+### Machine extraction (workflow `ontology_extraction`)
+
+The extractor reads a PUBLIC decision of the run's snapshot in batches of 15 paragraphs (at
+most 120; a longer decision is reported as PARTIAL). A proposal is stored only if every
+quotation verifies verbatim against the block it cites (altered or truncated quotations are
+rejected, not sent to review), and the schema admits it; an `INTERPRETS` target must name
+exactly one regulation or statute citation. Rejections are reported with their reason.
+Nothing is repaired. Entity resolution is exact on normalized labels: differently worded
+issues stay separate until a human merges them.
 
 Review status: deterministic edges are `not_required`, because their correctness rests on
 integrity checks and deterministic extraction. Interpretive edges start `unreviewed` and
@@ -81,8 +112,10 @@ Added only when a work package needs them and evaluation shows they help:
 - `SourceVersion` and effective-date ranges for regulations, plus `SUPERSEDES` between
   regulation versions, once the eCFR or FAR corpus is acquired.
 - `DISTINGUISHES` and `APPLIES`/`LegalRule`.
-- `Contractor`, `GovernmentAgency`, `Solicitation`, `EvaluationFactor`, `Outcome` and
-  `Remedy` as metadata entities, sourced from verified fields only.
+- `Contractor`, `GovernmentAgency`, `Solicitation` and `EvaluationFactor` as metadata
+  entities, sourced from verified fields only.
+- Human merging of equivalent `LegalIssue` nodes, and carrying approved interpretations
+  forward to a new version of a decision (a review decision, never automatic).
 - `HumanReview` and `ExtractionRun` remain records in PostgreSQL (approvals, runs) that edges
   reference by id, rather than graph nodes.
 
@@ -93,5 +126,6 @@ Added only when a work package needs them and evaluation shows they help:
 - Changing the meaning of an existing relation is a breaking change: introduce a new relation
   type, migrate with a script that records an `ExtractionRun`, and keep the old edges until
   they have been reviewed.
-- Graph content is always rebuildable from PostgreSQL (deterministic structure) plus the
-  approval records (interpretive edges). Neo4j is a derived index, not the system of record.
+- Graph content is always rebuildable from PostgreSQL. Deterministic structure is derived
+  from the corpus; interpretive relations and their reviews are stored in PostgreSQL
+  itself. Neo4j is a derived index, not the system of record.

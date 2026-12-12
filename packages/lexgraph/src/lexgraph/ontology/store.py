@@ -97,14 +97,27 @@ def _provenance_from(props: dict[str, Any]) -> EdgeProvenance:
     )
 
 
-async def _merge_nodes(tx: AsyncManagedTransaction, nodes: Sequence[Node]) -> None:
+async def _merge_nodes(
+    tx: AsyncManagedTransaction, nodes: Sequence[Node], owned: frozenset[str] | None = None
+) -> None:
+    """Merge nodes. A node not in ``owned`` (e.g. a decision this document only cites) is
+    created if missing but never overwritten: its label belongs to its own document
+    (regression: a citing paragraph's text replaced the cited decision's title)."""
     for node_type in NodeType:
         batch = [_node_props(n) for n in nodes if n.type is node_type]
-        if batch:
+        own = [n for n in batch if owned is None or n["key"] in owned]
+        cited = [n for n in batch if owned is not None and n["key"] not in owned]
+        if own:
             await tx.run(
                 "UNWIND $batch AS n MERGE (e:Entity {key: n.key})"
                 f" SET e += n, e:{node_type.value}",
-                batch=batch,
+                batch=own,
+            )
+        if cited:
+            await tx.run(
+                "UNWIND $batch AS n MERGE (e:Entity {key: n.key})"
+                f" ON CREATE SET e += n SET e:{node_type.value}",
+                batch=cited,
             )
 
 
@@ -162,7 +175,7 @@ class Neo4jGraphStore:
                 " DELETE r",
                 key=decision_key,
             )
-            await _merge_nodes(tx, nodes)
+            await _merge_nodes(tx, nodes, frozenset([decision_key, *keep]))
             await _merge_edges(tx, edges)
 
         async with self._driver.session(database=self._database) as session:

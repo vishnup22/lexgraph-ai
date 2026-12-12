@@ -24,6 +24,15 @@ from lexgraph.documents.model import DataClassification, DocumentMetadata, Prove
 from lexgraph.gateway.client import ChatRequest, ChatResult
 from lexgraph.gateway.config import ModelRoute
 from lexgraph.ingestion.pipeline import AcceptedDocument, normalize_source
+from lexgraph.ontology.interpretation import (
+    ExtractionProvenance,
+    Interpretation,
+    Quote,
+    SourceVersion,
+    resolve,
+)
+from lexgraph.ontology.repository import OntologyRepository
+from lexgraph.ontology.schema import ExtractionMethod, NodeType, RelationType
 from lexgraph.security.model import Role
 from lexgraph.security.store import NewUser
 from lexgraph.workflows.model import MAX_RUN_INPUT_TOKENS, BudgetLimits
@@ -110,6 +119,28 @@ async def _seed(container: Container) -> None:
         versions.append(outcome.version.version_id)
     snapshot = await container.snapshots.create("api-test", versions)
     await container.snapshots.activate(snapshot.snapshot_id)
+    await _seed_interpretation(container, outcome)  # outcome: beta, the last stored
+
+
+async def _seed_interpretation(container: Container, beta: AcceptedDocument) -> None:
+    """One attorney-authored, unreviewed interpretation of beta for firm-a (LEX-003)."""
+    paragraph = next(p for p in beta.version.paragraphs if "documented" in p.text)
+    item = Interpretation(
+        relation=RelationType.HAS_HOLDING,
+        source_type=NodeType.DECISION,
+        target_type=NodeType.HOLDING,
+        target_label="The evaluation record must be documented.",
+        quotes=(Quote(evidence_id=f"{paragraph.paragraph_id}:0-10", quote=paragraph.text[:10]),),
+    )
+    source = SourceVersion(
+        version_id=beta.version.version_id,
+        document_id=beta.version.document_id,
+        decision_date=beta.version.metadata.decision_date,
+    )
+    human = ExtractionProvenance(method=ExtractionMethod.HUMAN_AUTHORED)
+    await OntologyRepository(container.database).store(
+        "firm-a", [resolve(item, source, human, datetime.now(UTC))]
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -382,3 +413,35 @@ def test_deployment_budget_ceiling_is_bounded_by_the_hard_ceiling() -> None:
     assert Settings().run_budget_ceiling == BudgetLimits()  # default: the default budget
     with pytest.raises(ValidationError):
         Settings.from_env({"LEXGRAPH_MAX_RUN_INPUT_TOKENS": str(MAX_RUN_INPUT_TOKENS + 1)})
+
+
+def test_ontology_items_and_attorney_review(client: TestClient) -> None:
+    """LEX-003: items are tenant-scoped and provisional until an attorney approves the exact
+    content they saw; admins can read but not approve."""
+    assert client.get("/api/ontology/items").status_code == 401
+    login(client, "atty@b.example")
+    assert client.get("/api/ontology/items").json()["items"] == []  # other tenant
+    login(client, "admin@a.example")
+    (view,) = client.get("/api/ontology/items").json()["items"]
+    assert view["provisional"] is True
+    assert view["item"]["review_status"] == "unreviewed"
+    edge_id, sha = view["item"]["edge_id"], view["item"]["content_sha256"]
+    body = {"approve": True, "subject_sha256": sha, "note": "Matches the decision."}
+    url = f"/api/ontology/items/{edge_id}/review"
+    assert client.post(url, json=body, headers=CSRF).status_code == 403  # admin cannot approve
+    login(client, "atty@a.example")
+    stale = {**body, "subject_sha256": "0" * 64}
+    assert client.post(url, json=stale, headers=CSRF).status_code == 409
+    assert client.post(url, json={**body, "subject_sha256": "x"}, headers=CSRF).status_code == 422
+    assert client.post(url, json=body).status_code == 403  # CSRF header required
+    decided = client.post(url, json=body, headers=CSRF)
+    assert decided.status_code == 200, decided.text
+    assert decided.json()["provisional"] is False
+    approved = client.get("/api/ontology/items", params={"review_status": "approved"}).json()
+    assert [v["item"]["edge_id"] for v in approved["items"]] == [edge_id]
+    assert (
+        client.get("/api/ontology/items", params={"review_status": "rejected"}).json()["items"]
+        == []
+    )
+    unknown = client.post("/api/ontology/items/nope/review", json=body, headers=CSRF)
+    assert unknown.status_code == 404
