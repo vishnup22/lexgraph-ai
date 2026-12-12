@@ -191,3 +191,36 @@ reported as limited even if nothing followed (conservative).
 | A run whose approvals were invalidated by a context change cannot be approved, even after a rewind; the attorney starts a new run. Its status stays awaiting approval with an invalidated gate. | LEX-008 |
 | Relevance is lexical; semantic relevance is NOT YET MEASURED against it. | LEX-011 |
 | No UI yet for context, conversations or previews (API only). | LEX-010 |
+
+## LEX-005 — MCP gateway and architectural flexibility
+
+| Item | Change | Tests |
+|---|---|---|
+| MCP endpoint (ADR-0009) | `POST /mcp`, JSON-RPC 2.0: initialize, ping, tools/list, tools/call; notifications 202; batches, parse errors, invalid requests, unknown methods and tools get JSON-RPC errors. | `test_mcp_json_rpc_conformance` |
+| Scoped tokens | Per user, matter and tool list; expiring (≤ 90 days); hashed at rest; shown once; re-checked on every request (revocation, expiry, active user, matter membership); at most 10 active; refusals and calls audited. | `integration/test_tokens.py`, `test_mcp_tokens_authentication_and_revocation` |
+| Tools | Read-only, deterministic: search, get_evidence, verify_quotation, verify_citations, matter_context; PUBLIC and snapshot scoped; dispatched through `ToolRegistry` with the token's tools as the allowlist; output is data. | `test_mcp_tools_return_snapshot_data` |
+| Retrieval policy | Validated JSON policy file (`LEXGRAPH_RETRIEVAL_CONFIG`); methods without a backend refused at startup. | `test_retrieval_policy_file_overrides_and_is_validated`, `test_example_retrieval_policy_is_valid` |
+
+### LEX-005 independent review (fixed before merge)
+
+| Finding | Fix | Regression test |
+|---|---|---|
+| The MCP rate limit was keyed by the presented token, so each guessed token got a fresh bucket (and an audit row). | Keyed by client address, checked before lookup. | `test_mcp_guessing_is_rate_limited_by_client` |
+| A tool failing other than by bad input escaped the JSON-RPC envelope and was not audited. | Every outcome audited; generic `-32603`; details only in server logs. | `test_mcp_unexpected_tool_failure_is_audited_and_wrapped` |
+| A token refused because its user left the matter was not audited. | Refusal audited with tenant and user. | `test_tokens_are_scoped_and_rechecked_on_every_use` |
+| The body size limit applied only after buffering the whole body. | Content-Length checked, stream read with a cap. | `test_mcp_tokens_authentication_and_revocation` |
+| Search failures exposed backend error text (internal hosts) to external clients. | Method names only, reason `unavailable`. | `test_mcp_tools.py` (MOCK backend) |
+| The policy file refused `cited_authority` without a graph (it needs only PostgreSQL); backend checks duplicated the pipeline's. | Duplicate check removed; the pipeline validates. | `test_retrieval_policy_file_overrides_and_is_validated` |
+| An `ontology_hop` policy made tenant-less searches report the method as requested while it never ran. | Recorded as "not run: no tenant scope". | `integration/test_ontology_store.py` |
+| Concurrent creations could exceed the active-token limit (nit). | User row locked while counting. | concurrency assertion in `test_tokens.py` |
+| A demoted user's tokens kept working (nit). | Every use requires the creation permission. | demotion assertion in `test_tokens.py` |
+| Administrators could revoke but not list others' tokens (nit). | `tenant_wide` listing for administrators. | `test_revocation_listing_and_the_active_token_limit` |
+
+### LEX-005 limitations
+
+| Limitation | Target phase |
+|---|---|
+| Real chat, embedding and reranking providers are not connected (OPEN-6); switching is exercised with MOCK backends and configuration only. | BLOCKED (OPEN-6) |
+| The MCP rate limiter is per process. | LEX-012 |
+| No token management UI. | LEX-010 |
+| No streaming transport, resources or prompts over MCP. | Not planned |

@@ -171,7 +171,7 @@ class MatterContextStore:
 
 
 async def load_approved(
-    database: Database, tenant_id: str, matter_id: uuid.UUID, run_id: uuid.UUID
+    database: Database, tenant_id: str, matter_id: uuid.UUID, run_id: uuid.UUID | None
 ) -> tuple[int, list[ContextItem]]:
     """The approved items and the version they belong to, for a workflow step of ``run_id``
     (which revalidates its authorization immediately before). In the same transaction, the
@@ -186,7 +186,7 @@ async def load_approved(
                 (tenant_id, matter_id),
             )
         ).fetchall()
-        for row in rows:
+        for row in rows if run_id is not None else []:  # None: a read outside any run
             await conn.execute(
                 "INSERT INTO run_context_items (run_id, item_id) VALUES (%s, %s)"
                 " ON CONFLICT DO NOTHING",
