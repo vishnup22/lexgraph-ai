@@ -60,7 +60,7 @@ Target phases refer to the LEX roadmap in `PHASES.md` (owner-defined 2026-12-12)
 | Qualification flagging (TRUNCATED) uses a fixed English list and a simple sentence splitter; a qualification in another sentence is not considered; a missed flag proves nothing. | LEX-011 (WP14 benchmark; blocked on attorney labels) |
 | `MIN_SUPPORT_WORDS` (8) is a fixed threshold that limits but cannot measure evidential sufficiency. | LEX-011 (WP14) |
 | Case-name heuristics: a longer name beginning with a lead word ("The …") is read as the shorter name; prose such as "GAO sustained Acme Corp., B-…" is NAME_AMBIGUOUS (false positive). | LEX-011 (WP14) |
-| Revocation cannot recall a model request already sent to an external provider; its result is discarded at the next check. Latency is at most one retrieval or model call. | LEX-006 (agentic workflow: cancellation of in-flight calls) |
+| Revocation cannot recall a model request already sent to an external provider. **Resolved in LEX-006:** an in-flight call is cancelled (its connection closed) within one 2 s poll of revocation or cancellation; a provider may still bill for a request it had begun. | LEX-006 (done) |
 | Every denied request writes one audit row; no audit-volume limits. | LEX-012 |
 | No audit page in the web UI (`GET /api/admin/audit` only). | LEX-012 |
 | Accuracy of these rules on real legal text is unmeasured; synthetic dev gold label q-3 was changed to match the second-pass omission rule. | LEX-011 (WP14; blocked on OPEN-2 data access) |
@@ -224,3 +224,45 @@ reported as limited even if nothing followed (conservative).
 | The MCP rate limiter is per process. | LEX-012 |
 | No token management UI. | LEX-010 |
 | No streaming transport, resources or prompts over MCP. | Not planned |
+
+## LEX-006 — agentic workflow orchestration
+
+`research` v2 (ADR-0010) is a fixed list of persisted steps: plan → research → contrary →
+follow_up_1 → follow_up_2 → retrieve → synthesize → verify → challenge → quality → report
+(attorney gate). v1 runs still resume with v1's steps.
+
+- Models propose issues and queries. Deterministic code caps them (5 issues, 4 queries per
+  search, 2 contrary queries per issue, 3 follow-up queries per pass, 40 evidence
+  paragraphs) and never searches a query twice. Whatever it drops is reported.
+- Per-issue retrieval runs in parallel, at most 3 branches at a time. A failing branch is
+  recorded as degraded and does not stop the others; revocation, cancellation and budget
+  exhaustion stop the run.
+- Contrary authority has its own prompt and role. Its passages are reported separately, as
+  possible (not verified) adverse authority.
+- Sufficiency is deterministic: at least 3 passages from at least 2 documents. It drives at
+  most two follow-up passes, and is shown per issue together with the rule.
+- A deterministic quality review flags gaps for the attorney.
+- Cancellation now reaches in-flight model calls (`StepContext.guarded`). A cancelled or
+  revoked step stores nothing.
+- The web report shows issues, coverage, quality flags, contrary candidates, issues not
+  researched, and evidence beyond the review limit.
+
+### LEX-006 independent review (fixed before merge)
+
+| Finding | Fix | Regression test |
+|---|---|---|
+| The coverage note reported the first search's returned passages and documents, not totals across every search. | Distinct totals over issue and contrary passages. | `test_contrary_candidates_are_reported_separately_and_traced` |
+| A failed branch's error never reached the report's retrieval failures (no degraded banner). | Method degradation is recorded in the merged trace and the issue. | `test_a_degraded_branch_does_not_stop_the_others` |
+| Parallel model calls could all pass the budget check before any was charged. | `Budget` reserves a slot (`in_flight`) with the check, before the await. | `test_concurrent_calls_cannot_overrun_the_call_budget` |
+| Contrary and follow-up calls recorded no context package. | Recorded, with prompt and rendered hashes. | `test_a_failed_proposal_degrades_only_its_branch` |
+| One invalid follow-up answer failed the whole step and then the run. | A failed proposal degrades and exhausts only its issue (or marks the contrary search degraded); revocation, cancellation and budget still stop the run. | `test_a_failed_proposal_degrades_only_its_branch` |
+| A search exception, transient or not, became a permanently empty issue and was never retried. | Exceptions fail the step for the engine's bounded retry; only method degradation is per-branch. | `test_a_raised_search_error_is_retried_never_reported_as_empty` |
+
+### LEX-006 limitations
+
+| Limitation | Target |
+|---|---|
+| Sufficiency thresholds (3 passages, 2 documents) and the issue and pass caps are uncalibrated (NOT YET MEASURED). | LEX-011 (evaluation; real calibration blocked on attorney labels) |
+| A failed step attempt does not persist the model calls it charged, so a retry may spend them again (pre-existing; bounded by `max_attempts`). | LEX-012 |
+| "Possible contrary authority" means a passage found only by adverse queries; it is not verified as adverse. | LEX-007 (assertion verification) |
+| A cancelled provider call may still be billed by the provider. | Inherent |

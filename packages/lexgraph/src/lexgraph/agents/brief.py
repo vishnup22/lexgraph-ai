@@ -14,7 +14,13 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from lexgraph.agents.contracts import ExtractedAssertion, ExtractedAssertions
 from lexgraph.agents.evidence import EvidenceSet, evidence_from_versions, load_evidence
-from lexgraph.agents.research import DISCLAIMER, AgentServices, coverage_note, status_counts
+from lexgraph.agents.research import (
+    DISCLAIMER,
+    AgentServices,
+    coverage_note,
+    merge_coverage,
+    status_counts,
+)
 from lexgraph.agents.verify import AssertionVerifier, Claim, VerifiedAssertion
 from lexgraph.common.hashing import sha256_text
 from lexgraph.documents.builder import SourceDocument, build_document_version
@@ -140,7 +146,7 @@ class BriefSteps:
             passages, trace = await self._s.retrieval.retrieve(
                 [query], ctx.snapshot_id, MetadataFilter(), ctx.tenant_id
             )
-            coverage = _merge(coverage, trace.coverage)
+            coverage = merge_coverage(coverage, trace.coverage)
             returned |= {p.paragraph_id for p in passages}
             documents |= {p.document_id for p in passages}
             await ctx.checkpoint()
@@ -166,20 +172,6 @@ class BriefSteps:
             assertions=assertions,
             locations=ctx.output("extract", Extraction).assertions,
         )
-
-
-def _merge(total: SearchCoverage | None, one: SearchCoverage) -> SearchCoverage:
-    """Combine one search's coverage with the brief's (same snapshot and filter each time).
-    Per-search counts are summed, and a limited graph scan in any search is kept; the
-    returned counts are replaced by distinct totals by the caller."""
-    if total is None:
-        return one.model_copy()
-    total.candidates += one.candidates
-    total.filtered_hits_dropped += one.filtered_hits_dropped
-    total.duplicates_merged += one.duplicates_merged
-    total.hops_run = max(total.hops_run, one.hops_run)
-    total.graph_scan_limited |= one.graph_scan_limited
-    return total
 
 
 def brief_workflow(services: AgentServices, policy: ClassificationPolicy) -> WorkflowDefinition:

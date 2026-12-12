@@ -265,6 +265,15 @@ class WorkflowStore:
             ).fetchall()
         return [run_from_row(r) for r in rows]
 
+    async def cancel_requested(self, run_id: uuid.UUID) -> bool:
+        async with self._db.transaction() as conn:
+            row = await (
+                await conn.execute(
+                    "SELECT cancel_requested FROM workflow_runs WHERE run_id = %s", (run_id,)
+                )
+            ).fetchone()
+        return bool(row and row["cancel_requested"])
+
     async def get(self, tenant_id: str, run_id: uuid.UUID) -> RunRecord | None:
         async with self._db.transaction() as conn:
             row = await (

@@ -43,3 +43,7 @@ class AuthenticationError(LexGraphError):
 
 class AuthorizationError(LexGraphError):
     """The actor lacks the permission, or the resource is outside the actor's tenant/matter."""
+
+
+class RunCancelledError(LexGraphError):
+    """A workflow run was cancelled while one of its steps was executing."""

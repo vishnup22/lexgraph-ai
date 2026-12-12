@@ -30,6 +30,7 @@ from lexgraph.common.errors import (
     BudgetExceededError,
     InvalidTransitionError,
     PolicyViolationError,
+    RunCancelledError,
 )
 from lexgraph.gateway.gateway import Budget
 from lexgraph.security.model import Actor, Permission
@@ -157,8 +158,9 @@ class WorkflowEngine:
         run = await self._store.claim(self._worker, self._lease)
         if run is None:
             return None
-        definition = self._definitions.get(run.workflow_type)
-        if definition is None or definition.version != run.workflow_version:
+        current = self._definitions.get(run.workflow_type)
+        definition = current.for_version(run.workflow_version) if current else None
+        if definition is None:
             await self._store.finish(
                 run, self._worker, RunStatus.FAILED, "workflow definition version is not available"
             )
@@ -198,6 +200,8 @@ class WorkflowEngine:
         async def authorize() -> None:
             if not await self._security.may_run(run.created_by, run.tenant_id, run.matter_id):
                 raise AuthorizationError(_REVOKED)
+            if await self._store.cancel_requested(run.run_id):
+                raise RunCancelledError("the run was cancelled")
 
         return authorize
 
@@ -219,6 +223,9 @@ class WorkflowEngine:
             output = await spec.run(ctx)
         except AuthorizationError:
             await self._deny(run)
+            return True
+        except RunCancelledError:  # cancelled mid-step: nothing of the step is stored
+            await self._store.finish(run, self._worker, RunStatus.CANCELLED)
             return True
         except BudgetExceededError as error:
             await self._store.record_failed_attempt(

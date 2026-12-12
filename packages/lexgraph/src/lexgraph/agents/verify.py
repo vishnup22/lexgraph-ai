@@ -37,7 +37,12 @@ from pydantic import BaseModel, ConfigDict
 
 from lexgraph.agents.contracts import Verdict, VerifierJudgment
 from lexgraph.agents.evidence import EvidenceSet
-from lexgraph.common.errors import BudgetExceededError, LexGraphError
+from lexgraph.common.errors import (
+    AuthorizationError,
+    BudgetExceededError,
+    LexGraphError,
+    RunCancelledError,
+)
 from lexgraph.gateway.gateway import ModelGateway
 from lexgraph.verification.citations import (
     ACCEPTABLE,
@@ -157,9 +162,10 @@ class AssertionVerifier:
         ctx.record(evidence.package(prompt, {"assertion": claim.text}))
         await ctx.checkpoint()  # outside the try: revocation stops the run
         try:
-            return await self._gateway.generate(prompt, VerifierJudgment, ctx.budget), None
-        except BudgetExceededError:
-            raise
+            judgment = self._gateway.generate(prompt, VerifierJudgment, ctx.budget)
+            return await ctx.guarded(judgment), None
+        except (BudgetExceededError, AuthorizationError, RunCancelledError):
+            raise  # these stop the run; never recorded as a verifier failure
         except LexGraphError as error:
             return None, f"verifier failed: {type(error).__name__}: {error}"
 

@@ -1,7 +1,6 @@
 """Coverage statements in research and brief reports (LEX-002 review regressions)."""
 
-from lexgraph.agents.brief import _merge
-from lexgraph.agents.research import coverage_note
+from lexgraph.agents.research import coverage_note, merge_coverage
 from lexgraph.retrieval.types import SearchCoverage
 
 
@@ -40,7 +39,7 @@ def test_brief_merge_keeps_every_coverage_signal() -> None:
         hops_run=1,
         graph_scan_limited=True,
     )
-    merged = _merge(_merge(None, first), second)
+    merged = merge_coverage(merge_coverage(None, first), second)
     assert (merged.candidates, merged.filtered_hits_dropped, merged.duplicates_merged) == (9, 2, 1)
     assert merged.hops_run == 1
     assert merged.graph_scan_limited

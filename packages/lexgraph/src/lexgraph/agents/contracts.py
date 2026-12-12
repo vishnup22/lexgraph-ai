@@ -96,3 +96,28 @@ class ProposedRelation(_Contract):
 
 class OntologyExtraction(_Contract):
     relations: list[ProposedRelation] = Field(max_length=40)
+
+
+class PlannedIssue(_Contract):
+    issue: str = Field(min_length=3, max_length=500)
+    queries: list[str] = Field(min_length=1, max_length=4)
+
+
+class IssuePlan(_Contract):
+    """The planner's decomposition (research v2). The workflow researches at most a fixed
+    number of issues; the rest are reported as not researched, never dropped silently."""
+
+    issues: list[PlannedIssue] = Field(min_length=1, max_length=8)
+
+
+class ContraryQuery(_Contract):
+    issue: int = Field(ge=0, le=7)  # index into the plan's issues
+    query: str = Field(min_length=3, max_length=300)
+
+
+class ContraryQueries(_Contract):
+    queries: list[ContraryQuery] = Field(max_length=16)
+
+
+class FollowUpQueries(_Contract):
+    queries: list[str] = Field(max_length=3)

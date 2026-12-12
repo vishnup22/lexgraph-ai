@@ -121,8 +121,10 @@ class ResearchSteps:
             (ContextRole.RESEARCHER, request.question),
             request.conversation_id,
         )
-        prompt = self._gateway.prompts.render(
-            "research_planner", {"question": request.question, "context": context.render()}
+        prompt = self._gateway.prompts.render(  # pinned: research v1 runs stay reproducible
+            "research_planner",
+            {"question": request.question, "context": context.render()},
+            version=2,
         )
         content = {
             "question": request.question,
@@ -132,7 +134,7 @@ class ResearchSteps:
         }
         ctx.record(ContextPackage(prompt_key=prompt.key, evidence_ids=(), content=content))
         await ctx.checkpoint()
-        plan = await self._gateway.generate(prompt, ResearchPlan, ctx.budget)
+        plan = await ctx.guarded(self._gateway.generate(prompt, ResearchPlan, ctx.budget))
         return Planned(
             issues=plan.issues,
             queries=plan.queries,
@@ -164,7 +166,7 @@ class ResearchSteps:
         )
         ctx.record(evidence.package(prompt, {"question": question}))
         await ctx.checkpoint()
-        findings = await self._gateway.generate(prompt, DraftFindings, ctx.budget)
+        findings = await ctx.guarded(self._gateway.generate(prompt, DraftFindings, ctx.budget))
         return Synthesis(
             findings=findings, evidence_ids=sorted(evidence.scope), omitted_evidence=omitted
         )
@@ -202,7 +204,7 @@ class ResearchSteps:
         )
         ctx.record(evidence.package(prompt, {"position": position}))
         await ctx.checkpoint()
-        analysis = await self._gateway.generate(prompt, OpposingAnalysis, ctx.budget)
+        analysis = await ctx.guarded(self._gateway.generate(prompt, OpposingAnalysis, ctx.budget))
         checked = []
         for counter in analysis.counterarguments:
             checks = check_support(list(counter.support), evidence.registry, evidence.scope)
@@ -241,6 +243,20 @@ class ResearchSteps:
             omitted_evidence=synthesis.omitted_evidence,
             matter_context=_context_note(ctx.output("plan", Planned)),
         )
+
+
+def merge_coverage(total: SearchCoverage | None, one: SearchCoverage) -> SearchCoverage:
+    """Combine one search's coverage with a running total (same snapshot and filter each time).
+    Per-search counts are summed, and a limited graph scan in any search is kept; the
+    returned counts are replaced by distinct totals by the caller."""
+    if total is None:
+        return one.model_copy()
+    total.candidates += one.candidates
+    total.filtered_hits_dropped += one.filtered_hits_dropped
+    total.duplicates_merged += one.duplicates_merged
+    total.hops_run = max(total.hops_run, one.hops_run)
+    total.graph_scan_limited |= one.graph_scan_limited
+    return total
 
 
 def _context_note(plan: Planned) -> str:
