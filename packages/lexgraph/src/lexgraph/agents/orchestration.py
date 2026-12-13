@@ -35,6 +35,7 @@ from lexgraph.agents.issues import (
     quality_review,
 )
 from lexgraph.agents.matter_context import matter_context
+from lexgraph.agents.recheck import Recheck, recheck, recheck_flags
 from lexgraph.agents.research import (
     AgentServices,
     Challenge,
@@ -84,6 +85,7 @@ class ResearchReportV2(ResearchReport):
     contrary_candidates: list[ContraryFinding]
     quality_flags: list[str]
     evidence_beyond_limit: list[str]
+    contrary_recheck: Recheck | None = None  # research v3 (LEX-007)
 
 
 async def _bounded[T](calls: Sequence[Callable[[], Awaitable[T]]]) -> list[T]:
@@ -299,6 +301,9 @@ class OrchestratedSteps:
         trace.coverage.returned_documents = len(documents)
         return Consolidated(paragraph_ids=kept, trace=trace, beyond_limit=beyond)
 
+    async def recheck(self, ctx: StepContext) -> Recheck:
+        return await recheck(self._s, ctx)
+
     async def quality(self, ctx: StepContext) -> QualityReview:
         challenge = ctx.output("challenge", Challenge)
         return quality_review(
@@ -306,6 +311,7 @@ class OrchestratedSteps:
             ctx.output("contrary", ContrarySearch),
             ctx.output("verify", Verification).assertions,
             sum(1 for c in challenge.counterarguments if c.supported),
+            recheck_flags(_recheck(ctx)),
         )
 
     async def report(self, ctx: StepContext) -> ResearchReportV2:
@@ -319,7 +325,13 @@ class OrchestratedSteps:
             contrary_candidates=ctx.output("contrary", ContrarySearch).findings,
             quality_flags=ctx.output("quality", QualityReview).flags,
             evidence_beyond_limit=ctx.output("retrieve", Consolidated).beyond_limit,
+            contrary_recheck=_recheck(ctx),
         )
+
+
+def _recheck(ctx: StepContext) -> Recheck | None:
+    """The recheck step's output; research v2 runs have none."""
+    return ctx.output("recheck", Recheck) if "recheck" in ctx.outputs else None
 
 
 def _merge_traces(
@@ -342,26 +354,31 @@ def _merge_traces(
 
 
 def orchestrated_research_workflow(services: AgentServices) -> WorkflowDefinition:
+    """Research v3; v2 and v1 runs still resume with their own steps."""
     steps = OrchestratedSteps(services)
     follow_ups = [
         StepSpec(f"follow_up_{n}", steps.follow_up("research" if n == 1 else f"follow_up_{n - 1}"))
         for n in range(1, FOLLOW_UP_PASSES + 1)
     ]
+    head = [
+        StepSpec("plan", steps.plan),
+        StepSpec("research", steps.research),
+        StepSpec("contrary", steps.contrary),
+        *follow_ups,
+        StepSpec("retrieve", steps.retrieve),
+        StepSpec("synthesize", steps.v1.synthesize),
+        StepSpec("verify", steps.v1.verify),
+    ]
+    tail = [
+        StepSpec("challenge", steps.v1.challenge),
+        StepSpec("quality", steps.quality),
+        StepSpec("report", steps.report, gate="attorney_review"),
+    ]
+    v2 = WorkflowDefinition("research", 2, ResearchInput, [*head, *tail])
     return WorkflowDefinition(
         "research",
-        2,
+        3,
         ResearchInput,
-        [
-            StepSpec("plan", steps.plan),
-            StepSpec("research", steps.research),
-            StepSpec("contrary", steps.contrary),
-            *follow_ups,
-            StepSpec("retrieve", steps.retrieve),
-            StepSpec("synthesize", steps.v1.synthesize),
-            StepSpec("verify", steps.v1.verify),
-            StepSpec("challenge", steps.v1.challenge),
-            StepSpec("quality", steps.quality),
-            StepSpec("report", steps.report, gate="attorney_review"),
-        ],
-        previous=(research_workflow(services),),
+        [*head, StepSpec("recheck", steps.recheck), *tail],
+        previous=(v2, research_workflow(services)),
     )

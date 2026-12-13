@@ -1,9 +1,10 @@
 import { useEffect, useState } from "react";
 import { GatePanel } from "../components/GatePanel";
+import { AssertionReportView } from "../components/AssertionReportView";
 import { ReportView } from "../components/ReportView";
 import { Badge, ErrorText, Section } from "../components/ui";
 import { api } from "../lib/api";
-import type { Actor, Report, RunDetail, Step } from "../lib/types";
+import type { Actor, AssertionReport, Report, RunDetail, Step } from "../lib/types";
 import { useAsync } from "../lib/useAsync";
 
 const ACTIVE = new Set(["pending", "running"]);
@@ -81,7 +82,11 @@ function RunView({ detail, actor, error, act, reload }: RunViewProps) {
       )}
       {report && (
         <div className="mt-4">
-          <ReportView report={report.output as unknown as Report} />
+          {run.workflow_type === "assertion_verification" ? (
+            <AssertionReportView report={report.output as unknown as AssertionReport} />
+          ) : (
+            <ReportView report={report.output as unknown as Report} />
+          )}
         </div>
       )}
       <Section title="Steps (audit trail)">

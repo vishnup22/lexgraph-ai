@@ -33,6 +33,7 @@ from lexgraph_api import (
     routes_matters,
     routes_mcp,
     routes_ontology,
+    routes_verification,
 )
 from lexgraph_api.container import Container, build_container, run_worker
 from lexgraph_api.observability import CorrelationIdMiddleware, configure_logging
@@ -129,6 +130,7 @@ def create_app(
         routes_ontology,
         routes_context,
         routes_mcp,
+        routes_verification,
     ):
         app.include_router(module.router)
 

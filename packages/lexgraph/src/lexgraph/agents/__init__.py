@@ -4,6 +4,7 @@ Agents reason; deterministic code in ``verification`` decides whether what they 
 is in scope and is quoted accurately; humans approve at the gate.
 """
 
+from lexgraph.agents.assertion import assertion_workflow
 from lexgraph.agents.brief import brief_workflow
 from lexgraph.agents.ontology import ontology_workflow
 from lexgraph.agents.orchestration import orchestrated_research_workflow
@@ -19,5 +20,6 @@ def workflow_definitions(
         orchestrated_research_workflow(services),  # research v2; v1 runs still resume
         brief_workflow(services, policy),
         ontology_workflow(services),
+        assertion_workflow(services),
     ]
     return {d.workflow_type: d for d in definitions}

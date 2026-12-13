@@ -144,6 +144,7 @@ def quality_review(
     contrary: ContrarySearch,
     assertions: list[VerifiedAssertion],
     supported_counterarguments: int,
+    recheck_flags: list[str],
 ) -> QualityReview:
     """Flags for the attorney, from exact rules. A flag is a prompt to look, not a verdict."""
     positive = (AssertionStatus.SUPPORTED, AssertionStatus.PARTIALLY_SUPPORTED)
@@ -176,4 +177,5 @@ def quality_review(
         )
     if contrary.failures:
         flags.append("The contrary-authority search was degraded.")
+    flags += recheck_flags  # research v3: from agents.recheck
     return QualityReview(findings=findings, flags=flags)

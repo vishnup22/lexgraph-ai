@@ -243,6 +243,64 @@ async def test_budget_exhaustion_in_parallel_follow_ups_fails_the_run(setup: Set
     assert "budget" in (run.error or "").lower()
 
 
+async def test_version_2_research_runs_resume_without_the_recheck(setup: Setup) -> None:
+    engine, actor, matter, snapshot_id, model = setup
+    model.contrary = {"queries": [{"issue": 0, "query": "best value tradeoff basis"}]}
+    run_id = await engine.start(actor, _request(matter, snapshot_id))
+    async with engine._store.database.transaction() as conn:
+        await conn.execute(
+            "UPDATE workflow_runs SET workflow_version = 2 WHERE run_id = %s", (run_id,)
+        )
+    await engine.run_next()
+    assert (await engine.get_run(actor, run_id)).status is RunStatus.AWAITING_APPROVAL
+    outputs = await WorkflowStore(engine._store.database).outputs(run_id)
+    assert "recheck" not in outputs
+    assert outputs["report"]["contrary_recheck"] is None
+
+
+async def test_contrary_recheck_flags_but_never_changes_an_assertion(setup: Setup) -> None:
+    """LEX-007: a supported assertion re-assessed against contrary candidates only."""
+    engine, actor, matter, snapshot_id, model = setup
+    model.contrary = {"queries": [{"issue": 0, "query": "best value tradeoff basis"}]}
+    model.verdicts = ["supported", "contradicted"]  # own evidence, then the recheck
+    outputs = await run_to_gate(engine, actor, _request(matter, snapshot_id))
+    report = outputs["report"]
+    recheck = report["contrary_recheck"]
+    assert [c["status"] for c in recheck["checks"]] == ["contradicted"]
+    assert recheck["checks"][0]["assertion"] == 0
+    assert all(q["passed"] for q in recheck["checks"][0]["verifier_quotes"])
+    found = {f["paragraph_id"] for f in outputs["contrary"]["findings"]}
+    assert {q["evidence_id"] for q in recheck["checks"][0]["verifier_quotes"]} <= found
+    assert report["assertions"][0]["status"] == "supported"  # its own status stands
+    assert any("Assertion 1 may be contradicted" in f for f in report["quality_flags"])
+
+
+async def test_the_recheck_never_spends_the_budget_later_steps_need(setup: Setup) -> None:
+    """Review regression: an advisory recheck could exhaust the budget and fail the run."""
+    engine, actor, matter, snapshot_id, model = setup
+    model.contrary = {"queries": [{"issue": 0, "query": "best value tradeoff basis"}]}
+    limits = BudgetLimits(max_calls=6)  # planner, contrary, synthesis, verifier, challenge
+    run_id = await engine.start(actor, _request(matter, snapshot_id, limits))
+    await engine.run_next()
+    run = await engine.get_run(actor, run_id)
+    assert run.status is RunStatus.AWAITING_APPROVAL, run.error
+    outputs = await WorkflowStore(engine._store.database).outputs(run_id)
+    recheck = outputs["recheck"]
+    assert recheck["checks"] == []
+    assert recheck["not_rechecked"] == [0]
+    assert recheck["not_rechecked_reason"] == "the remaining model budget"
+    flags = outputs["report"]["quality_flags"]
+    assert any("Assertions 1 were not rechecked" in f for f in flags)
+    assert "verifier" not in model.calls[model.calls.index("synthesizer") + 2 :]
+
+
+async def test_the_recheck_is_skipped_with_a_reason(setup: Setup) -> None:
+    engine, actor, matter, snapshot_id, _model = setup
+    outputs = await run_to_gate(engine, actor, _request(matter, snapshot_id))
+    assert outputs["recheck"]["skipped_reason"] == "no contrary candidates"
+    assert outputs["recheck"]["checks"] == []
+
+
 async def test_version_1_research_runs_still_resume(setup: Setup) -> None:
     engine, actor, matter, snapshot_id, model = setup
     run_id = await engine.start(actor, _request(matter, snapshot_id))

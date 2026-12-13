@@ -667,3 +667,28 @@ def test_mcp_unexpected_tool_failure_is_audited_and_wrapped(
     audit = client.get("/api/admin/audit", params={"limit": 50}).json()
     call = next(e for e in audit if e["action"] == "mcp.call.matter_context")
     assert call["detail"]["outcome"] == "failed"
+
+
+def test_pasted_text_is_checked_deterministically(client: TestClient) -> None:
+    """LEX-007: no model is called (MinimalModel would record a call); nothing is stored."""
+    brief = Path(__file__).resolve().parents[3] / "datasets/fixtures/synthetic"
+    text = (brief / "adversarial_brief.txt").read_text(encoding="utf-8")
+    assert client.post("/api/verification/check-text", json={"text": text}).status_code == 401
+    login(client, "atty@a.example")
+    response = client.post("/api/verification/check-text", json={"text": text}, headers=CSRF)
+    assert response.status_code == 200, response.text
+    body = response.json()
+    statuses = [q["status"] for q in body["quotations"]]
+    assert statuses[0] == "verified"
+    assert statuses[1] == "not_found"  # misattributed
+    assert statuses[2] == "needs_review"  # dropped qualification
+    assert statuses[5] == "source_unavailable"  # fabricated docket
+    fabricated = next(c for c in body["citations"] if c["raw"].startswith("B-999999"))
+    assert fabricated["status"] == "not_in_corpus"
+    assert not fabricated["acceptable"]
+    assert body["quotations"][0]["paragraph_id"].startswith("synthetic:b-900010@")
+    assert "no model was used" in body["note"]
+    too_long = {"text": "x" * 200_001}
+    assert (
+        client.post("/api/verification/check-text", json=too_long, headers=CSRF).status_code == 422
+    )

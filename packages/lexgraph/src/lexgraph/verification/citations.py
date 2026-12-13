@@ -84,8 +84,9 @@ _NAME_RANK = (
     CitationStatus.NAME_MISMATCH,
 )
 # Where the text before a stated name ends: punctuation, or a sentence-ending period after a
-# lower-case word or a number ("at 4. Acme"), but not after "Corp.", "Inc." or "v.".
-_BEFORE_NAME = re.compile(r"[;:(\n]|(?:\b(?!v\.)[a-z]+|\d)\.\s")
+# lower-case word or a number ("at 4. Acme"), but not after "Corp.", "Inc." or "v.", or a
+# closing quotation mark after sentence punctuation ('... possible." Acme Corp., B-...').
+_BEFORE_NAME = re.compile(r"[;:(\n]|(?:\b(?!v\.)[a-z]+|\d)\.\s|[.?!,][\"\u201d\u2019']\s")
 
 
 @dataclass(frozen=True, slots=True)

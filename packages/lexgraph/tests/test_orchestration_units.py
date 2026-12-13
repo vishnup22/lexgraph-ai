@@ -22,6 +22,7 @@ from lexgraph.agents.issues import (
     quality_review,
 )
 from lexgraph.agents.orchestration import _bounded, _merge_traces
+from lexgraph.agents.recheck import ContraryCheck, Recheck, recheck_flags
 from lexgraph.agents.verify import AssertionStatus, QuoteResult, VerifiedAssertion
 from lexgraph.common.errors import AuthorizationError, BudgetExceededError, RunCancelledError
 from lexgraph.gateway.client import ChatRequest, ChatResult
@@ -130,7 +131,7 @@ def test_the_quality_review_flags_only_from_exact_rules() -> None:
         _assertion(AssertionStatus.SUPPORTED, _paragraph(2, 1), passed=False),  # quote failed
         _assertion(AssertionStatus.INTEGRITY_FAILURE, _paragraph(2, 1)),
     ]
-    review = quality_review(research, contrary, assertions, supported_counterarguments=0)
+    review = quality_review(research, contrary, assertions, 0, ["A recheck flag."])
     assert [f.supported for f in review.findings] == [1, 0]
     assert review.flags == [
         "Issue 2 has no supported finding.",
@@ -140,12 +141,14 @@ def test_the_quality_review_flags_only_from_exact_rules() -> None:
         "Possible contrary authority was retrieved but no counterargument was supported: "
         "review the contrary candidates.",
         "The contrary-authority search was degraded.",
+        "A recheck flag.",
     ]
     clean = quality_review(
         research.model_copy(update={"not_researched": []}),
         ContrarySearch(queries={}, findings=[], failures=[]),
         assertions[:1],
         1,
+        [],
     )
     assert clean.flags == [
         "Issue 2 has no supported finding.",
@@ -291,3 +294,30 @@ async def test_concurrent_calls_cannot_overrun_the_call_budget() -> None:
     assert sum(isinstance(r, BudgetExceededError) for r in results) == 3
     assert budget.calls == 2
     assert budget.in_flight == 0
+
+
+def test_recheck_flags_report_contradictions_and_everything_not_rechecked() -> None:
+    def check(index: int, status: AssertionStatus) -> ContraryCheck:
+        return ContraryCheck(assertion=index, status=status, verifier_quotes=[], issues=[])
+
+    recheck = Recheck(
+        checks=[
+            check(0, AssertionStatus.CONTRADICTED),
+            check(1, AssertionStatus.UNVERIFIED),
+            check(2, AssertionStatus.UNSUPPORTED),
+        ],
+        not_rechecked=[4, 6],
+        not_rechecked_reason="the remaining model budget",
+        evidence_not_shown=["p1", "p2"],
+    )
+    assert recheck_flags(recheck) == [
+        "Assertion 1 may be contradicted by possible contrary authority (verified quotations):"
+        " review before relying on it.",
+        "Assertion 2 could not be rechecked against contrary authority (no reliable verdict).",
+        "Assertions 5, 7 were not rechecked against contrary authority (the remaining model"
+        " budget).",
+        "2 contrary candidates were not shown to the recheck (limit).",
+    ]
+    assert recheck_flags(None) == []
+    skipped = Recheck(checks=[], not_rechecked=[], evidence_not_shown=[], skipped_reason="x")
+    assert recheck_flags(skipped) == []

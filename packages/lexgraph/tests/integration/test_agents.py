@@ -147,6 +147,8 @@ class RuleBasedModel:
         self.before_synthesis: Callable[[], Awaitable[None]] | None = None
         # Called once before answering a call of that role (e.g. "contrary"), mid-run.
         self.before: dict[str, Callable[[], Awaitable[None]]] = {}
+        # Verifier verdicts, one per call in order (MOCK); "supported" once exhausted.
+        self.verdicts: list[str] = []
 
     async def complete(self, route: ModelRoute, request: ChatRequest) -> ChatResult:
         system, user = request.system, request.user
@@ -165,7 +167,8 @@ class RuleBasedModel:
                 await self.before_synthesis()
             role, body = "synthesizer", self._findings(blocks)
         elif "independent verifier" in system:
-            role, body = "verifier", self._judgment(user, blocks)
+            verdict = self.verdicts.pop(0) if self.verdicts else "supported"
+            role, body = "verifier", self._judgment(user, blocks, verdict)
         elif "You extract interpretive legal relations" in system:
             role, body = "ontology_extractor", _relations(blocks)
         elif "opposing counsel" in system:
@@ -241,13 +244,15 @@ class RuleBasedModel:
         }
 
     @staticmethod
-    def _judgment(user: str, blocks: list[tuple[str, str]]) -> dict[str, object]:
+    def _judgment(
+        user: str, blocks: list[tuple[str, str]], verdict: str = "supported"
+    ) -> dict[str, object]:
         evidence_id, text = blocks[0]
-        return {
-            "verdict": "supported",
-            "rationale": "The passage states it.",
-            "quotes": [{"evidence_id": evidence_id, "quote": _sentence(text)}],
-        }
+        quotes = [{"evidence_id": evidence_id, "quote": _sentence(text)}]
+        if verdict.endswith("+fabricated"):  # a genuine and a fabricated quotation (MOCK)
+            verdict = verdict.removesuffix("+fabricated")
+            quotes.append({"evidence_id": evidence_id, "quote": FABRICATED})
+        return {"verdict": verdict, "rationale": "The passage states it.", "quotes": quotes}
 
 
 @pytest.fixture
