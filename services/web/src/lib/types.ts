@@ -259,3 +259,52 @@ export interface Neighbor {
   evidence_ids: string[];
   party: string | null;
 }
+
+// LEX-008 attorney reviews. A review names the hash of exactly what the reviewer saw;
+// ``current`` is computed by the server when the review is read.
+export type ReviewTargetType =
+  "report" | "assertion" | "evidence" | "ontology_item" | "context_item";
+export type ReviewAction =
+  "approve" | "reject" | "request_revision" | "request_research" | "comment";
+
+export interface ReviewTarget {
+  target_type: ReviewTargetType;
+  target_id: string;
+  sha256: string;
+  label: string;
+}
+
+export interface ReviewRecord {
+  review_id: string;
+  matter_id: string;
+  run_id: string | null;
+  target_type: ReviewTargetType;
+  target_id: string;
+  target_sha256: string;
+  action: ReviewAction;
+  comment: string;
+  reviewer: string;
+  reviewer_email: string;
+  follow_up_run_id: string | null;
+  created_at: string;
+  current: boolean;
+  invalidated_reason: string | null;
+}
+
+export interface ReviewOutcome {
+  review_id: string;
+  action: ReviewAction;
+  gate_status: GateStatus | null;
+  follow_up_run_id: string | null;
+  invalidated_gates: number | null;
+}
+
+export interface NewReview {
+  matter_id: string;
+  run_id: string | null;
+  target_type: ReviewTargetType;
+  target_id: string;
+  target_sha256: string;
+  action: ReviewAction;
+  comment: string;
+}

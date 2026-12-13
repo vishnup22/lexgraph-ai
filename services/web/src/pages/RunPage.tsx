@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { GatePanel } from "../components/GatePanel";
 import { AssertionReportView } from "../components/AssertionReportView";
 import { ReportView } from "../components/ReportView";
+import { ReviewPanel } from "../components/ReviewPanel";
 import { Badge, ErrorText, Section } from "../components/ui";
 import { api } from "../lib/api";
 import type { Actor, AssertionReport, Report, RunDetail, Step } from "../lib/types";
@@ -89,6 +90,14 @@ function RunView({ detail, actor, error, act, reload }: RunViewProps) {
           )}
         </div>
       )}
+      <ReviewPanel
+        runId={run.run_id}
+        matterId={run.matter_id}
+        version={`${report?.output_sha256 ?? "none"}:${gates.map((g) => g.status).join(",")}`}
+        shownSha={report?.output_sha256 ?? null}
+        actor={actor}
+        onChanged={reload}
+      />
       <Section title="Steps (audit trail)">
         <ol className="space-y-2">
           {steps.map((step) => (

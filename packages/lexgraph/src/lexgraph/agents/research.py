@@ -4,6 +4,7 @@ Every model step has one responsibility and a typed contract; every deterministi
 code. The final report is a draft until an attorney approves it at the gate.
 """
 
+import json
 import uuid
 from collections import Counter
 from dataclasses import dataclass
@@ -31,6 +32,7 @@ from lexgraph.retrieval.types import MetadataFilter, RetrievalTrace, SearchCover
 from lexgraph.verification.lookup import SnapshotDecisionLookup
 from lexgraph.verification.support import check_support
 from lexgraph.workflows.model import ContextPackage, StepContext, StepSpec, WorkflowDefinition
+from lexgraph.workflows.reviews import revision_notes
 
 DISCLAIMER = (
     "DRAFT FOR ATTORNEY REVIEW. Generated with automated assistance; not legal advice and not "
@@ -158,13 +160,26 @@ class ResearchSteps:
         await ctx.checkpoint()
         evidence = await load_evidence(self._s.corpus, retrieved)
         omitted = list(evidence.omitted)
+        # A revision request (LEX-008) is shown to the next draft; without one the original
+        # prompt version is used, so earlier runs stay reproducible.
+        revisions = await revision_notes(self._s.database, ctx.run_id)
         if not evidence.passages:
-            empty = DraftFindings(assertions=[], unanswered=[f"No evidence retrieved: {question}"])
+            unanswered = [f"No evidence retrieved: {question}"] + [
+                f"Revision request not addressed (no evidence): {r['attorney_request']}"
+                for r in revisions
+            ]
+            empty = DraftFindings(assertions=[], unanswered=unanswered)
             return Synthesis(findings=empty, evidence_ids=[], omitted_evidence=omitted)
+        variables = {"question": question, "evidence": evidence.block()}
+        if revisions:  # JSON: neither field can break out of its place in the prompt
+            variables["revisions"] = json.dumps(revisions, ensure_ascii=False, indent=1)
         prompt = self._gateway.prompts.render(
-            "synthesizer", {"question": question, "evidence": evidence.block()}
+            "synthesizer", variables, version=2 if revisions else 1
         )
-        ctx.record(evidence.package(prompt, {"question": question}))
+        shown: dict[str, object] = {"question": question}
+        if revisions:
+            shown["revision_requests"] = revisions
+        ctx.record(evidence.package(prompt, shown))
         await ctx.checkpoint()
         findings = await ctx.guarded(self._gateway.generate(prompt, DraftFindings, ctx.budget))
         return Synthesis(

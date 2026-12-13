@@ -1,6 +1,18 @@
 // Typed API client. Session auth uses an HttpOnly cookie; every request sends the CSRF
 // header (the server requires it on state-changing requests).
-import type { Actor, DocumentView, Matter, Neighbor, Run, RunDetail, SearchResult } from "./types";
+import type {
+  Actor,
+  DocumentView,
+  Matter,
+  Neighbor,
+  NewReview,
+  ReviewOutcome,
+  ReviewRecord,
+  ReviewTarget,
+  Run,
+  RunDetail,
+  SearchResult,
+} from "./types";
 
 export class ApiError extends Error {
   constructor(
@@ -59,6 +71,12 @@ export const api = {
       subject_sha256: subjectSha256,
       rationale,
     }),
+  reviewTargets: (runId: string) =>
+    request<ReviewTarget[]>("GET", `/runs/${q(runId)}/review-targets`),
+  runReviews: (runId: string) => request<ReviewRecord[]>("GET", `/runs/${q(runId)}/reviews`),
+  matterReviews: (matterId: string) =>
+    request<ReviewRecord[]>("GET", `/matters/${q(matterId)}/reviews`),
+  submitReview: (review: NewReview) => request<ReviewOutcome>("POST", "/reviews", review),
   document: (versionId: string) => request<DocumentView>("GET", `/documents/${q(versionId)}`),
   search: (text: string) => request<SearchResult>("GET", `/search?q=${q(text)}`),
   neighbors: (key: string, direction: "in" | "out") =>

@@ -33,6 +33,7 @@ from lexgraph.common.errors import (
     RunCancelledError,
 )
 from lexgraph.gateway.gateway import Budget
+from lexgraph.persistence.database import Connection
 from lexgraph.security.model import Actor, Permission
 from lexgraph.security.store import SecurityRepository, audit
 from lexgraph.workflows.model import (
@@ -53,6 +54,9 @@ from lexgraph.workflows.store import (
 )
 
 DEFAULT_LEASE = timedelta(minutes=10)
+
+# Called inside the transaction that creates a run, with the new run's id.
+RunLink = Callable[[Connection, uuid.UUID], Awaitable[None]]
 
 _REVOKED = "run creator is no longer authorized for this matter"
 
@@ -93,7 +97,18 @@ class WorkflowEngine:
         self._worker = worker_id
         self._lease = DEFAULT_LEASE
 
-    async def start(self, actor: Actor, request: RunRequest) -> uuid.UUID:
+    def step_index(self, run: RunRecord, step_name: str) -> int | None:
+        """The index of ``step_name`` in the definition version the run executes."""
+        current = self._definitions.get(run.workflow_type)
+        definition = current.for_version(run.workflow_version) if current else None
+        names = [s.name for s in definition.steps] if definition else []
+        return names.index(step_name) if step_name in names else None
+
+    async def start(
+        self, actor: Actor, request: RunRequest, link: RunLink | None = None
+    ) -> uuid.UUID:
+        """Create a pending run. ``link`` runs in the same transaction, after the run row
+        exists (a review that requests research records its follow-up run atomically)."""
         await self._security.require_matter(actor, request.matter_id, Permission.RUN_WORKFLOW)
         definition = self._definitions.get(request.workflow_type)
         if definition is None:
@@ -123,6 +138,8 @@ class WorkflowEngine:
             )
             detail = {"type": request.workflow_type, "snapshot_id": request.snapshot_id}
             await audit(conn, actor, "workflow.start", str(run_id), detail)
+            if link is not None:
+                await link(conn, run_id)
         return run_id
 
     async def cancel(self, actor: Actor, run_id: uuid.UUID) -> None:
