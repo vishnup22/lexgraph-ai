@@ -121,6 +121,10 @@ class RetrievalPipeline:
     def backends(self) -> RetrievalBackends:
         return self._b
 
+    @property
+    def config(self) -> RetrievalConfig:
+        return self._config
+
     async def retrieve(
         self,
         queries: Sequence[str],

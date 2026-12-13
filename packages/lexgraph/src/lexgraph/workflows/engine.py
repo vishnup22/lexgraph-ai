@@ -104,6 +104,10 @@ class WorkflowEngine:
         names = [s.name for s in definition.steps] if definition else []
         return names.index(step_name) if step_name in names else None
 
+    def current_version(self, workflow_type: str) -> int:
+        """The definition version a new run of ``workflow_type`` executes."""
+        return self._definitions[workflow_type].version
+
     async def start(
         self, actor: Actor, request: RunRequest, link: RunLink | None = None
     ) -> uuid.UUID:
@@ -170,9 +174,10 @@ class WorkflowEngine:
         await self._security.require_matter(actor, run.matter_id, permission)
         return run
 
-    async def run_next(self) -> uuid.UUID | None:
-        """Claim one runnable run and execute it until it stops. Returns its id, if any."""
-        run = await self._store.claim(self._worker, self._lease)
+    async def run_next(self, run_id: uuid.UUID | None = None) -> uuid.UUID | None:
+        """Claim one runnable run (with ``run_id``, only that one) and execute it until it
+        stops. Returns its id, if any."""
+        run = await self._store.claim(self._worker, self._lease, run_id)
         if run is None:
             return None
         current = self._definitions.get(run.workflow_type)

@@ -343,6 +343,13 @@ async def setup(
     matter = await security.create_matter(actor, "Synthetic matter")
 
     model = RuleBasedModel()
+    services = build_services(database, model)
+    definitions = workflow_definitions(services, ClassificationPolicy())
+    engine = WorkflowEngine(WorkflowStore(database), security, definitions, worker_id="t")
+    return engine, actor, matter, snapshot.snapshot_id, model
+
+
+def build_services(database: Database, model: RuleBasedModel) -> AgentServices:
     route = ModelRoute(base_url="https://models.invalid/v1", model_id="mock-a")
     routes = {role: route for role in ModelRole}
     routes[ModelRole.EVIDENCE_VERIFIER] = route.model_copy(update={"model_id": "mock-b"})
@@ -350,10 +357,7 @@ async def setup(
     retrieval = RetrievalPipeline(
         RetrievalBackends(PostgresRetrieval(database)), RetrievalConfig(dense=False, final_k=8)
     )
-    services = AgentServices(gateway, retrieval, corpus, database)
-    definitions = workflow_definitions(services, ClassificationPolicy())
-    engine = WorkflowEngine(WorkflowStore(database), security, definitions, worker_id="t")
-    return engine, actor, matter, snapshot.snapshot_id, model
+    return AgentServices(gateway, retrieval, CorpusRepository(database), database)
 
 
 async def run_to_gate(

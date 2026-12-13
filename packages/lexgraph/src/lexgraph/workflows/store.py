@@ -82,19 +82,23 @@ class WorkflowStore:
     def database(self) -> Database:
         return self._db
 
-    async def claim(self, worker: str, lease: timedelta) -> RunRecord | None:
-        """Atomically lease one runnable run (pending, or running with an expired lease)."""
+    async def claim(
+        self, worker: str, lease: timedelta, run_id: uuid.UUID | None = None
+    ) -> RunRecord | None:
+        """Atomically lease one runnable run (pending, or running with an expired lease);
+        with ``run_id``, only that run."""
         async with self._db.transaction() as conn:
             row = await (
                 await conn.execute(
                     "UPDATE workflow_runs SET status = 'running', lease_owner = %s,"
                     " lease_expires_at = now() + %s, updated_at = now()"
                     " WHERE run_id = (SELECT run_id FROM workflow_runs"
-                    "  WHERE status = 'pending'"
-                    "   OR (status = 'running' AND lease_expires_at < now())"
+                    "  WHERE (status = 'pending'"
+                    "   OR (status = 'running' AND lease_expires_at < now()))"
+                    "   AND (%s::uuid IS NULL OR run_id = %s)"
                     "  ORDER BY created_at FOR UPDATE SKIP LOCKED LIMIT 1)"
                     " RETURNING *",
-                    (worker, lease),
+                    (worker, lease, run_id, run_id),
                 )
             ).fetchone()
         return run_from_row(row) if row else None

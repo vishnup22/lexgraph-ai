@@ -32,6 +32,7 @@ class _Case(BaseModel):
 
 
 Grade = Annotated[int, Field(ge=1, le=3)]
+Trap = Annotated[str, Field(pattern=r"^\s*\S+\s+\S+\s+\S.*$", max_length=500)]
 
 
 class RetrievalCase(_Case):
@@ -63,7 +64,20 @@ class QuoteCase(_Case):
     verified: bool  # gold: does the quotation faithfully reproduce the source?
 
 
-Case = Annotated[RetrievalCase | CitationCase | QuoteCase, Field(discriminator="type")]
+class ResearchCase(_Case):
+    """A research question (E6-E8): gold relevant paragraphs and known-false propositions
+    (traps) that an accepted assertion must never state. A trap is a phrase of at least
+    three words: a shorter one would match unrelated assertions."""
+
+    type: Literal["research"] = "research"
+    question: str = Field(min_length=10, max_length=4000)
+    relevant: dict[str, Grade] = Field(min_length=1)
+    traps: list[Trap] = Field(default_factory=list, max_length=20)
+
+
+Case = Annotated[
+    RetrievalCase | CitationCase | QuoteCase | ResearchCase, Field(discriminator="type")
+]
 _CASE = TypeAdapter(Case)
 
 
@@ -83,7 +97,7 @@ class Benchmark(BaseModel):
 
     header: BenchmarkHeader
     sha256: str
-    cases: list[RetrievalCase | CitationCase | QuoteCase]
+    cases: list[RetrievalCase | CitationCase | QuoteCase | ResearchCase]
 
     def select[T: _Case](self, kind: type[T], *, allow_test: bool) -> list[T]:
         splits = {Split.DEV, Split.TEST} if allow_test else {Split.DEV}

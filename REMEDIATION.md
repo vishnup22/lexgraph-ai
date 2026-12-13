@@ -450,3 +450,36 @@ follow_up_1 → follow_up_2 → retrieve → synthesize → verify → challenge
 | No memo drafting or matter briefing workflow: such requests are refused. | Future work package with its own evaluation |
 | Run status in chat refreshes on demand, not by push. | Documented |
 | Dark-mode contrast was checked by design, not by an automated accessibility audit. | LEX-012 |
+
+## LEX-011 — evaluation and benchmarking
+
+- **E1–E8** follow the owner's definitions: E1–E5 are retrieval experiments, and E6–E8 score
+  one real research run per case at three acceptance rules. X1–X3 keep the earlier variants
+  measurable. ADR-0014, `EVALUATION.md`.
+- **Manifests**: every report embeds a manifest built from what actually ran, and its hash.
+- **SYNTHETIC adversarial fixture** for the deterministic quotation and citation checks.
+
+### LEX-011 independent review (fixed before merge)
+
+| Finding | Fix | Regression test |
+|---|---|---|
+| The harness claimed the oldest queued run of any matter or tenant, spending its budget, and could leave its own run pending. | `run_next(run_id)` claims only that run; a time limit per case; unfinished runs are cancelled. | `test_only_the_evaluation_run_executes_and_nothing_is_left_behind`, `test_a_run_held_by_another_worker_is_bounded_and_cancelled` |
+| Evaluation runs could be made in a client's matter and left gates in its inbox. | The matter's name must start with `EVALUATION: `; observed runs are cancelled; a context change mid-evaluation is not scored. | `test_evaluation_never_runs_in_a_client_matter`, `test_a_context_change_during_the_evaluation_is_not_scored` |
+| E6 (no verifier) was credited with paragraphs only the verifier quoted. | E6 counts the author's quotations only. | `test_e6_never_sees_the_verifier_…` |
+| E8 counted an exhausted budget as a rejection, and equalled E7 silently when there was no recheck. | Withheld assertions carry a reason; skipped rechecks are listed; a run without a recheck step has no E8. | `test_e8_says_why_it_withheld_…` |
+| Traps matched inside longer words and behind negations; blank traps matched everything. | Whole-word matching; negated matches go to human review; traps need three words; the rate is documented as a lower bound. | `test_trap_matching_…`, `test_a_trap_that_would_match_…` |
+| The manifest left out configuration defaults, and E6–E8 had none. | Full configurations; a `ResearchSetup` with versions, prompts, models, retrieval policy and budget. | `test_manifest_identity_…`, `test_research_results_are_reported_…` |
+| A caller could supply a manifest that did not match the run, MOCK labels relied on the double's own name, and the code version was free text. | `evaluate` builds the manifest; any client other than the production one is named MOCK; the code version comes from git, or is marked `declared:`. | `test_only_production_clients_…`, `test_the_evaluated_code_version_is_read_from_git` |
+| A missing experiment view was scored as zero accepted. | Listed as failed and excluded. | `test_unscored_cases_…` |
+| Nothing guarded the test split for research cases; research cases without runs were dropped silently. | The harness selects by split; runs outside the evaluation are refused; E6–E8 are reported as skipped. | `test_research_results_are_reported_…` |
+| The documentation said all adversarial gold labels were written before running; two were added afterwards. | Corrected in the fixture header and `EVALUATION.md`; the test lists the two known failures by name. | `test_adversarial_fixture_accepts_nothing_unfaithful` |
+
+### LEX-011 limitations
+
+| Limitation | Target |
+|---|---|
+| No accuracy figures exist: no real corpus, attorney labels or approved models. | NOT YET MEASURED (OPEN-2, OPEN-6, WP14) |
+| Paraphrased traps are missed; the trap acceptance rate is a lower bound. | Attorney review of accepted assertions (WP14) |
+| Matter context and the contrary search are not isolated by E6–E8. | Separate runs, once real cases exist |
+| The manifest does not record the state of the vector and graph indexes. | Reconcile before an evaluation (documented) |
+| E6–E8 are run from code, not the CLI. | When an evaluator account is provisioned |
