@@ -191,6 +191,7 @@ export interface Paragraph {
   ordinal: number;
   kind: string;
   text: string;
+  text_sha256: string;
   footnote_number: number | null;
   citations: CitationView[];
 }
@@ -344,4 +345,87 @@ export interface SummaryReport {
   not_summarized: { paragraph_id: string; reason: string }[];
   rejected: string[];
   disclaimer: string;
+}
+
+// LEX-010 workspace.
+export type Intent =
+  "research" | "document_summary" | "brief_verification" | "compare" | "unsupported" | "clarify";
+
+export interface RouteDecision {
+  intent: Intent;
+  reason: string;
+  options: Intent[];
+}
+
+export interface AwaitingReview {
+  run_id: string;
+  matter_id: string;
+  matter_name: string;
+  workflow_type: string;
+  gate_id: string;
+  waiting_since: string;
+}
+
+export interface Inbox {
+  items: AwaitingReview[];
+  truncated: boolean; // more results are waiting than were returned
+}
+
+export interface Conversation {
+  conversation_id: string;
+  matter_id: string;
+  title: string;
+  created_by: string;
+  created_at: string;
+}
+
+export interface ConversationMessage {
+  message_id: string;
+  conversation_id: string;
+  seq: number;
+  role: "attorney" | "assistant";
+  text: string;
+  run_id: string | null;
+  in_reply_to: string | null;
+  context_version: number;
+  created_at: string;
+}
+
+export interface MessagePage {
+  messages: ConversationMessage[];
+  truncated: boolean;
+}
+
+export type ChangeKind = "same" | "changed" | "added" | "removed" | "moved";
+
+export interface DiffSegment {
+  op: "equal" | "insert" | "delete";
+  text: string;
+}
+
+export interface AlignedParagraph {
+  change: ChangeKind;
+  left_id: string | null;
+  right_id: string | null;
+  left_ordinal: number | null;
+  right_ordinal: number | null;
+  similarity: number | null;
+  segments: DiffSegment[];
+  diff_omitted: boolean;
+}
+
+export interface Comparison {
+  left_version_id: string;
+  right_version_id: string;
+  same_document: boolean;
+  counts: Record<ChangeKind, number>;
+  paragraphs: AlignedParagraph[];
+}
+
+export interface StoredSummary {
+  run_id: string;
+  run_status: RunStatus;
+  review_status: GateStatus;
+  created_at: string;
+  report: SummaryReport;
 }

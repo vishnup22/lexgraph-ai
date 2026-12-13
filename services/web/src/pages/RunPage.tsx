@@ -84,7 +84,11 @@ function RunView({ detail, actor, error, act, reload }: RunViewProps) {
       )}
       {report && (
         <div className="mt-4">
-          <ReportFor workflowType={run.workflow_type} output={report.output} />
+          <ReportFor
+            workflowType={run.workflow_type}
+            output={report.output}
+            matterId={run.matter_id}
+          />
         </div>
       )}
       <ReviewPanel
@@ -154,12 +158,20 @@ function StepItem({
 }
 
 /** The report view for a workflow type; each report has its own shape. */
-function ReportFor({ workflowType, output }: { workflowType: string; output: unknown }) {
+function ReportFor({
+  workflowType,
+  output,
+  matterId,
+}: {
+  workflowType: string;
+  output: unknown;
+  matterId: string;
+}) {
   switch (workflowType) {
     case "assertion_verification":
       return <AssertionReportView report={output as AssertionReport} />;
     case "document_summary":
-      return <SummaryReportView report={output as SummaryReport} />;
+      return <SummaryReportView report={output as SummaryReport} matterId={matterId} />;
     default:
       return <ReportView report={output as Report} />;
   }

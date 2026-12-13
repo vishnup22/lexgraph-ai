@@ -778,3 +778,79 @@ def test_pasted_text_is_checked_deterministically(client: TestClient) -> None:
     assert (
         client.post("/api/verification/check-text", json=too_long, headers=CSRF).status_code == 422
     )
+
+
+def test_chat_routing_only_classifies(client: TestClient) -> None:
+    assert client.post("/api/chat/route", json={"text": "Hello"}, headers=CSRF).status_code == 401
+    login(client, "atty@a.example")
+    routed = client.post(
+        "/api/chat/route", json={"text": "Summarize the decision"}, headers=CSRF
+    ).json()
+    assert routed["intent"] == "document_summary"
+    assert client.post("/api/chat/route", json={"text": ""}, headers=CSRF).status_code == 422
+
+
+def test_workspace_inbox_and_linked_runs(client: TestClient) -> None:
+    """LEX-010: the inbox lists pending gates of the actor's matters and says when it is
+    truncated; a message links only a run its author started in the conversation's matter,
+    and a run is linked to at most one message."""
+    login(client, "atty@a.example")
+    matter = client.post("/api/matters", json={"name": "Inbox"}, headers=CSRF).json()["matter_id"]
+    other = client.post("/api/matters", json={"name": "Other"}, headers=CSRF).json()["matter_id"]
+    container = client.app.state.container  # type: ignore[attr-defined]
+    alpha = client.portal.call(container.corpus.versions_for_docket, "B-900001.2")[0]
+    body = {"workflow_type": "document_summary", "payload": {"version_id": alpha}}
+    run_ids = [
+        client.post(f"/api/matters/{m}/runs", headers=CSRF, json=body).json()["run_id"]
+        for m in (matter, matter, other)
+    ]
+    for _ in run_ids:
+        client.portal.call(container.engine.run_next)
+
+    inbox = client.get("/api/inbox").json()
+    assert {i["run_id"] for i in inbox["items"]} == set(run_ids)
+    assert inbox["truncated"] is False
+    first = client.get("/api/inbox?limit=1").json()
+    assert (len(first["items"]), first["truncated"]) == (1, True)
+    assert client.get("/api/inbox?limit=0").status_code == 422
+    gate = client.get(f"/api/runs/{run_ids[1]}").json()["gates"][0]
+    decision = {"approve": False, "subject_sha256": gate["subject_sha256"], "rationale": "No."}
+    client.post(f"/api/gates/{gate['gate_id']}/decision", headers=CSRF, json=decision)
+    decided = {i["run_id"] for i in client.get("/api/inbox").json()["items"]}
+    assert run_ids[1] not in decided  # a decided gate leaves the inbox
+
+    conversation = client.post(
+        f"/api/matters/{matter}/conversations", json={"title": "Chat"}, headers=CSRF
+    ).json()["conversation_id"]
+    url = f"/api/conversations/{conversation}/messages"
+    link = {"text": "Summarize the decision", "run_id": run_ids[0]}
+    linked = client.post(url, json=link, headers=CSRF)
+    assert linked.status_code == 201, linked.text
+    assert linked.json()["message"]["run_id"] == run_ids[0]
+    assert client.post(url, json=link, headers=CSRF).status_code == 422  # already linked
+    both = {"text": "Summarize", "run_id": run_ids[1], "research": True}
+    assert client.post(url, json=both, headers=CSRF).status_code == 422
+    foreign = {"text": "Summarize", "run_id": run_ids[2]}
+    assert client.post(url, json=foreign, headers=CSRF).status_code == 422  # another matter
+
+    client.post("/api/auth/logout", headers=CSRF)
+    login(client, "admin@a.example")  # same tenant, not a member of the matter
+    assert client.get("/api/inbox").json() == {"items": [], "truncated": False}
+    member = {"email": "para2@a.example", "name": "P", "role": "paralegal", "password": PASSWORD}
+    paralegal = client.post("/api/admin/users", headers=CSRF, json=member).json()["user_id"]
+    client.post("/api/auth/logout", headers=CSRF)
+    login(client, "atty@a.example")
+    client.post(f"/api/matters/{matter}/members", headers=CSRF, json={"user_id": paralegal})
+    client.post("/api/auth/logout", headers=CSRF)
+    login(client, "para2@a.example")  # a member, but the run is the attorney's
+    theirs = client.post(
+        f"/api/matters/{matter}/conversations", json={"title": "Mine"}, headers=CSRF
+    ).json()["conversation_id"]
+    taken = {"text": "Summarize", "run_id": run_ids[1]}
+    assert (
+        client.post(f"/api/conversations/{theirs}/messages", json=taken, headers=CSRF).status_code
+        == 422
+    )
+    client.post("/api/auth/logout", headers=CSRF)
+    login(client, "atty@b.example")
+    assert client.get("/api/inbox").json()["items"] == []

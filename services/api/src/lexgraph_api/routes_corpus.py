@@ -40,6 +40,7 @@ class ParagraphView(BaseModel):
     ordinal: int
     kind: str
     text: str
+    text_sha256: str  # lets a client confirm derived text (e.g. a summary) was made from it
     footnote_number: int | None
     citations: list[CitationView]
 
@@ -97,6 +98,7 @@ async def read_document(version_id: str, actor: ActorDep, services: ContainerDep
         paragraphs=[
             ParagraphView(
                 paragraph_id=p.paragraph_id,
+                text_sha256=p.text_sha256,
                 ordinal=p.ordinal,
                 kind=p.kind.value,
                 text=p.text,
