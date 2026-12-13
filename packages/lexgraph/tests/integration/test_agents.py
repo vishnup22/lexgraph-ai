@@ -124,6 +124,18 @@ _FLAT_PLAN = {  # research v1 planner (MOCK)
 }
 
 
+def _extraction(user: str, blocks: list[tuple[str, str]]) -> dict[str, object]:
+    assertion = {
+        "text": "An agency's evaluation must be adequately documented.",
+        "kind": "rule",
+        "location_evidence_id": blocks[1][0],
+        "cited_authorities": ["B-900010"],
+    }
+    # A brief that repeats its ground yields the same assertion twice (MOCK rule).
+    repeats = 2 if "We repeat this ground." in user else 1
+    return {"assertions": [assertion] * repeats}
+
+
 class RuleBasedModel:
     """MOCK chat backend (see module docstring)."""
 
@@ -149,6 +161,56 @@ class RuleBasedModel:
         self.before: dict[str, Callable[[], Awaitable[None]]] = {}
         # Verifier verdicts, one per call in order (MOCK); "supported" once exhausted.
         self.verdicts: list[str] = []
+        # Summaries (LEX-009, MOCK): add an unknown id, a duplicate and a fabricated quotation.
+        self.summary_faults = False
+        # Schema-invalid answers still to give, per role (MOCK): exercises corrective retries.
+        self.invalid: dict[str, int] = {}
+
+    def _summary(
+        self, system: str, blocks: list[tuple[str, str]]
+    ) -> tuple[str, dict[str, object]] | None:
+        """Paragraph and document summaries (LEX-009, MOCK): first sentences, cited."""
+        if "You summarize paragraphs" in system:
+            rows: list[dict[str, str]] = [
+                {"paragraph_id": pid, "one_sentence": _sentence(text), "short": text[:1200]}
+                for pid, text in blocks
+            ]
+            if self.summary_faults:
+                invented = 'The tribunal said "an agency may never be questioned".'
+                rows[-1] = rows[-1] | {"short": invented}
+                rows += [
+                    rows[0],
+                    {"paragraph_id": "invented-id", "one_sentence": "x", "short": "x"},
+                ]
+            return "paragraph_summarizer", {"summaries": rows}
+        if "You write a structured summary" in system:
+            first = blocks[0][0]
+            quoted = f'The tribunal stated "{_sentence(blocks[0][1])}"'
+            return "document_summarizer", {
+                "executive_summary": [
+                    {
+                        "text": "The decision concerns an evaluation.",
+                        "paragraph_ids": [first, first],
+                    }
+                ],
+                "key_facts": [{"text": "Uncited fact.", "paragraph_ids": []}],
+                "issues": [{"text": "Out of scope.", "paragraph_ids": ["invented-id"]}],
+                "arguments": [],
+                "holdings": [{"text": quoted, "paragraph_ids": [first]}],
+                "outcome": [{"text": 'It said "nothing like this".', "paragraph_ids": [first]}],
+            }
+        return None
+
+    def _maybe_invalid(self, role: str, body: object) -> object:
+        if self.invalid.get(role, 0) > 0:
+            self.invalid[role] -= 1
+            return {"not": "the requested schema"}
+        return body
+
+    def _follow_up(self) -> dict[str, object]:
+        queries = self.follow_ups.pop(0) if self.follow_ups else []
+        # None: a schema-invalid answer (MOCK failure of the follow-up planner).
+        return {"queries": queries} if queries is not None else {"x": 1}
 
     async def complete(self, route: ModelRoute, request: ChatRequest) -> ChatResult:
         system, user = request.system, request.user
@@ -159,9 +221,7 @@ class RuleBasedModel:
         elif "You search for authority adverse" in system:
             role, body = "contrary", self.contrary
         elif "You refine legal research" in system:
-            queries = self.follow_ups.pop(0) if self.follow_ups else []
-            # None: a schema-invalid answer (MOCK failure of the follow-up planner).
-            role, body = "follow_up", {"queries": queries} if queries is not None else {"x": 1}
+            role, body = "follow_up", self._follow_up()
         elif "You draft research findings" in system:
             if self.before_synthesis is not None:
                 await self.before_synthesis()
@@ -200,22 +260,14 @@ class RuleBasedModel:
                     "unsupported_concerns": ["timeliness"],
                 },
             )
-        else:
-            assertion = {
-                "text": "An agency's evaluation must be adequately documented.",
-                "kind": "rule",
-                "location_evidence_id": blocks[1][0],
-                "cited_authorities": ["B-900010"],
-            }
-            # A brief that repeats its ground yields the same assertion twice (MOCK rule).
-            repeats = 2 if "We repeat this ground." in user else 1
-            role, body = "extractor", {"assertions": [assertion] * repeats}
+        else:  # summaries (LEX-009) or assertion extraction
+            role, body = self._summary(system, blocks) or ("extractor", _extraction(user, blocks))
         hook = self.before.pop(role, None)
         if hook is not None:
             await hook()
         self.calls.append(role)
         return ChatResult(
-            text=json.dumps(body),
+            text=json.dumps(self._maybe_invalid(role, body)),
             model_id=route.model_id,
             input_tokens=100,
             output_tokens=50,

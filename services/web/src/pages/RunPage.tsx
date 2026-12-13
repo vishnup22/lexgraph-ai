@@ -3,9 +3,10 @@ import { GatePanel } from "../components/GatePanel";
 import { AssertionReportView } from "../components/AssertionReportView";
 import { ReportView } from "../components/ReportView";
 import { ReviewPanel } from "../components/ReviewPanel";
+import { SummaryReportView } from "../components/SummaryReportView";
 import { Badge, ErrorText, Section } from "../components/ui";
 import { api } from "../lib/api";
-import type { Actor, AssertionReport, Report, RunDetail, Step } from "../lib/types";
+import type { Actor, AssertionReport, Report, RunDetail, Step, SummaryReport } from "../lib/types";
 import { useAsync } from "../lib/useAsync";
 
 const ACTIVE = new Set(["pending", "running"]);
@@ -83,11 +84,7 @@ function RunView({ detail, actor, error, act, reload }: RunViewProps) {
       )}
       {report && (
         <div className="mt-4">
-          {run.workflow_type === "assertion_verification" ? (
-            <AssertionReportView report={report.output as unknown as AssertionReport} />
-          ) : (
-            <ReportView report={report.output as unknown as Report} />
-          )}
+          <ReportFor workflowType={run.workflow_type} output={report.output} />
         </div>
       )}
       <ReviewPanel
@@ -154,4 +151,16 @@ function StepItem({
       </details>
     </li>
   );
+}
+
+/** The report view for a workflow type; each report has its own shape. */
+function ReportFor({ workflowType, output }: { workflowType: string; output: unknown }) {
+  switch (workflowType) {
+    case "assertion_verification":
+      return <AssertionReportView report={output as AssertionReport} />;
+    case "document_summary":
+      return <SummaryReportView report={output as SummaryReport} />;
+    default:
+      return <ReportView report={output as Report} />;
+  }
 }

@@ -108,6 +108,43 @@ const DOCUMENT = {
   ],
 };
 
+const SUMMARY = {
+  version_id: VERSION,
+  title: "Example Systems Integration, LLC (SYNTHETIC)",
+  label: "AI-generated, unreviewed",
+  paragraphs_total: 3,
+  partial: true,
+  partial_reasons: ["the model budget was exhausted"],
+  document: {
+    sections: {
+      executive_summary: [{ text: "The protest concerns staffing.", paragraph_ids: [PARA] }],
+      key_facts: [],
+      issues: [],
+      arguments: [],
+      holdings: [],
+      outcome: [],
+    },
+    rejected_items: 0,
+    prompt_key: "document_summarizer@1",
+    model_id: "mock-a",
+    skipped_reason: null,
+    originals_not_shown: 0,
+  },
+  paragraphs: [
+    {
+      paragraph_id: PARA,
+      ordinal: 1,
+      source_text_sha256: "d".repeat(64),
+      one_sentence: "The agency evaluated staffing.",
+      short: "The agency evaluated staffing and assigned a weakness.",
+    },
+  ],
+  read_in_full: [],
+  not_summarized: [{ paragraph_id: "p3", reason: "the model budget was exhausted" }],
+  rejected: [],
+  disclaimer: "AI-generated summaries, unreviewed.",
+};
+
 async function mockApi(
   page: Page,
   actor: object | null,
@@ -157,6 +194,16 @@ async function mockApi(
       decisions.push(route.request().postDataJSON());
       return [{ status: "approved" }, 200];
     },
+    "GET /api/runs/r2": () => [
+      {
+        run: { ...RUN, run_id: "r2", workflow_type: "document_summary" },
+        steps: [{ ...steps[0], output: SUMMARY }],
+        gates: [GATE],
+      },
+      200,
+    ],
+    "GET /api/runs/r2/review-targets": () => [[targets[0]], 200],
+    "GET /api/runs/r2/reviews": () => [[], 200],
     "GET /api/runs/r1/review-targets": () => [targets, 200],
     "GET /api/runs/r1/reviews": () => [[], 200],
     "POST /api/reviews": (route) => {
@@ -270,6 +317,20 @@ test("paralegals may only comment", async ({ page }) => {
   await page.getByLabel("Item").selectOption("assertions/0");
   await expect(page.getByRole("button", { name: "Comment" })).toBeVisible();
   await expect(page.getByRole("button", { name: "Request revision" })).toHaveCount(0);
+});
+
+test("a document summary is labelled, partial results are stated, and links reach the original", async ({
+  page,
+}) => {
+  await mockApi(page, ATTORNEY);
+  await page.goto("/#/runs/r2");
+  await expect(page.getByRole("note").first()).toContainText("AI-generated, unreviewed");
+  await expect(page.getByRole("alert").first()).toContainText("the model budget was exhausted");
+  await expect(page.getByTestId("paragraph-summary")).toHaveCount(1);
+  await expect(page.getByTestId("coverage")).toContainText("1 of 3 paragraphs summarized");
+  await expect(page.getByTestId("coverage")).toContainText("1 not summarized");
+  await page.getByRole("link", { name: "¶ 1 (original)" }).click();
+  await expect(page.getByText("SYNTHETIC document — not legal authority.")).toBeVisible();
 });
 
 test("evidence links open the reader with the exact span highlighted", async ({ page }) => {

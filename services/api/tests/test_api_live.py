@@ -315,6 +315,41 @@ def test_reviews_are_bound_to_what_the_reviewer_saw(client: TestClient) -> None:
     assert client.post("/api/reviews", json=body, headers=CSRF).status_code == 404
 
 
+def test_summaries_and_comparison(client: TestClient) -> None:
+    login(client, "atty@a.example")
+    matter = client.post("/api/matters", json={"name": "Reader"}, headers=CSRF).json()["matter_id"]
+    container = client.app.state.container  # type: ignore[attr-defined]
+    alpha = client.portal.call(container.corpus.versions_for_docket, "B-900001.2")[0]
+    beta = client.portal.call(container.corpus.versions_for_docket, "B-900010")[0]
+    url = f"/api/matters/{matter}/summaries?version_id={alpha}"
+    assert client.get(url).status_code == 404  # nothing summarized yet
+    started = client.post(
+        f"/api/matters/{matter}/runs",
+        headers=CSRF,
+        json={"workflow_type": "document_summary", "payload": {"version_id": alpha}},
+    )
+    assert started.status_code == 202, started.text
+    client.portal.call(container.engine.run_next)
+    stored = client.get(url).json()
+    # MOCK: the minimal model gives no valid summary, and the result says so.
+    assert stored["review_status"] == "pending"
+    assert stored["report"]["label"] == "AI-generated, unreviewed"
+    assert stored["report"]["partial"] is True
+    assert stored["report"]["paragraphs"] == []
+
+    compared = client.get(f"/api/compare?left={alpha}&right={beta}")
+    assert compared.status_code == 200, compared.text
+    assert compared.json()["same_document"] is False
+    same = client.get(f"/api/compare?left={alpha}&right={alpha}").json()
+    assert set(same["counts"]) >= {"same", "changed"}
+    assert same["counts"]["same"] == len(same["paragraphs"])
+    assert client.get(f"/api/compare?left={alpha}&right=missing").status_code == 404
+
+    client.post("/api/auth/logout", headers=CSRF)
+    login(client, "atty@b.example")
+    assert client.get(url).status_code == 404  # another tenant's matter
+
+
 def test_upload_classification_budget_ceiling_and_denial_audit(client: TestClient) -> None:
     """LEX-001 F6, F14 and F15 at the HTTP boundary."""
     login(client, "atty@a.example")

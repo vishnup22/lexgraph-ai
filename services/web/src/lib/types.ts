@@ -308,3 +308,40 @@ export interface NewReview {
   action: ReviewAction;
   comment: string;
 }
+
+// LEX-009 document summaries: derived text, labelled, each paragraph summary carrying the
+// hash of the original paragraph it was made from.
+export interface SummaryItem {
+  text: string;
+  paragraph_ids: string[];
+}
+
+export interface ParagraphSummary {
+  paragraph_id: string;
+  ordinal: number;
+  source_text_sha256: string;
+  one_sentence: string;
+  short: string;
+}
+
+export interface SummaryReport {
+  version_id: string;
+  title: string;
+  label: string;
+  paragraphs_total: number;
+  partial: boolean;
+  partial_reasons: string[];
+  document: {
+    sections: Record<string, SummaryItem[]>;
+    rejected_items: number;
+    prompt_key: string | null;
+    model_id: string | null;
+    skipped_reason: string | null;
+    originals_not_shown: number;
+  };
+  paragraphs: ParagraphSummary[];
+  read_in_full: string[];
+  not_summarized: { paragraph_id: string; reason: string }[];
+  rejected: string[];
+  disclaimer: string;
+}

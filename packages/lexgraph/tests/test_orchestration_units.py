@@ -21,7 +21,7 @@ from lexgraph.agents.issues import (
     plan_issues,
     quality_review,
 )
-from lexgraph.agents.orchestration import _bounded, _merge_traces
+from lexgraph.agents.orchestration import _merge_traces, bounded
 from lexgraph.agents.recheck import ContraryCheck, Recheck, recheck_flags
 from lexgraph.agents.verify import AssertionStatus, QuoteResult, VerifiedAssertion
 from lexgraph.common.errors import AuthorizationError, BudgetExceededError, RunCancelledError
@@ -167,16 +167,16 @@ async def test_parallel_branches_are_bounded_and_fatal_errors_propagate_unwrappe
         running -= 1
         return n
 
-    assert await _bounded([lambda n=n: branch(n) for n in range(8)]) == list(range(8))
+    assert await bounded([lambda n=n: branch(n) for n in range(8)]) == list(range(8))
     assert peak == MAX_PARALLEL
 
     async def fail(error: Exception) -> int:
         raise error
 
     with pytest.raises(BudgetExceededError):
-        await _bounded([lambda: fail(ValueError("x")), lambda: fail(BudgetExceededError("b"))])
+        await bounded([lambda: fail(ValueError("x")), lambda: fail(BudgetExceededError("b"))])
     with pytest.raises(ValueError, match="plain"):
-        await _bounded([lambda: fail(ValueError("plain"))])
+        await bounded([lambda: fail(ValueError("plain"))])
 
 
 def _ctx(authorize: object) -> StepContext:
