@@ -5,7 +5,7 @@ import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, HTTPException, Query, status
-from pydantic import BaseModel, ConfigDict, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from lexgraph.agents.research import ResearchInput
 from lexgraph.context.assembler import AssemblyRequest, assemble, detect_conflicts
@@ -53,6 +53,15 @@ class CreateConversation(BaseModel):
 class PostMessage(NewMessage):
     research: bool = False  # also start a research run on this question
     filters: MetadataFilter = MetadataFilter()
+    # A run the attorney already started from this message (e.g. a document summary); it
+    # must be in the conversation's matter.
+    run_id: uuid.UUID | None = None
+
+    @model_validator(mode="after")
+    def _one_run(self) -> "PostMessage":
+        if self.research and self.run_id is not None:
+            raise ValueError("a message starts a research run or links a run, not both")
+        return self
 
 
 class PostedMessage(BaseModel):
@@ -151,7 +160,9 @@ async def post_message(
     message = NewMessage(text=body.text, in_reply_to=body.in_reply_to)
     # Validate everything before a run is started on the message's behalf.
     conversation = await services.conversations.check_message(actor, conversation_id, message)
-    run_id = await _start_research(services, actor, conversation, body) if body.research else None
+    run_id = (
+        await _start_research(services, actor, conversation, body) if body.research else body.run_id
+    )
     recorded = await services.conversations.add_message(actor, conversation_id, message, run_id)
     return PostedMessage(message=recorded, run_id=run_id)
 

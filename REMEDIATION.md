@@ -404,3 +404,49 @@ follow_up_1 → follow_up_2 → retrieve → synthesize → verify → challenge
 | Summary faithfulness and coverage of legal qualifications. | NOT YET MEASURED (LEX-011, needs real models and reviewers) |
 | Summaries are per matter; there is no shared cache for public decisions. | Documented |
 | The reader with summaries beside each original paragraph. | LEX-010 |
+
+## LEX-010 — attorney-first conversational workspace
+
+- **Workspace** (web): Home, Chat, Matters, Library and Reviews, with light and dark modes.
+- **Deterministic chat routing** (`agents/routing.py`, `POST /api/chat/route`, ADR-0013):
+  - A clear request proposes one workflow: research, document summary, brief verification
+    or comparison.
+  - The attorney chooses when several workflows match, when a question also names one,
+    or when the message is unclear.
+  - Direct requests to draft, file or send are refused with the reason, with research
+    still offered.
+  - Routing starts nothing; the attorney confirms and supplies the inputs.
+- **Chat**: the attorney's messages and, for each run a message started, the run's real
+  status and review state with a link to the result. There is no generated assistant text.
+- **Run links**: a message links only a run its author started in the conversation's
+  matter, and a run is linked to at most one message (migration 0009). The matter comes
+  from the conversation record.
+- **Review inbox** (`GET /api/inbox`): pending gates in the actor's matters, oldest first,
+  with a truncation flag.
+- **Reader**: opened from a matter, each original paragraph is shown beside the matter's
+  latest summary of it, labelled with the review state. A summary is shown only when its
+  source hash matches (the reader API now returns paragraph hashes) and its report was not
+  rejected or invalidated.
+- **Comparison view** over `GET /api/compare`.
+
+### LEX-010 independent review (fixed before merge)
+
+| Finding | Fix | Regression test |
+|---|---|---|
+| Research questions about filing or drafting ("When must a protester file with the GAO?") were refused, with no way to run them. | Only direct requests to act are refused; questions are research; a refusal offers research. | `test_routing.py` |
+| A single keyword overrode question form ("What is the standard for summary judgment?" was routed to a summary). | A question that names a workflow asks the attorney to choose, with research among the options. | `test_routing.py` |
+| "Can you send this to opposing counsel?" was routed to research. | Requests addressed to LexGraph ("can you / could you …") and inflected verbs are refused. | `test_routing.py` |
+| A double click started two runs; a run whose message failed to record was not reported, and the matter came from the URL. | One submission at a time. An unrecorded run is reported with its link and blocks a retry. The matter comes from the conversation record. | e2e `a double click starts one run…`, `a conversation from another matter…` |
+| Rejected or invalidated summaries were shown beside the original, labelled "unreviewed". | They are withheld; asides are labelled with the review state. | e2e `a rejected summary is withheld…` |
+| Alerts had low contrast in dark mode. | Dark tints for status backgrounds, and light shades for status text. | (CSS) |
+| A message could link another member's run, or a run already linked. | Author and single-link checks under a run-row lock, plus a unique index. | `test_workspace_inbox_and_linked_runs` |
+| The inbox truncated silently; a missing brief classification could read as Public in other callers. | Truncation flag shown in Home and Reviews; `briefPayload` refuses an empty classification. | API test, e2e |
+
+### LEX-010 limitations
+
+| Limitation | Target |
+|---|---|
+| Routing quality is limited to its patterns. It is measured only on synthetic unit cases; unusual phrasing leads to a choice, not a wrong run. | NOT YET MEASURED on real requests |
+| No memo drafting or matter briefing workflow: such requests are refused. | Future work package with its own evaluation |
+| Run status in chat refreshes on demand, not by push. | Documented |
+| Dark-mode contrast was checked by design, not by an automated accessibility audit. | LEX-012 |

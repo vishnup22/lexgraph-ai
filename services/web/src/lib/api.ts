@@ -2,16 +2,23 @@
 // header (the server requires it on state-changing requests).
 import type {
   Actor,
+  Comparison,
+  Conversation,
+  ConversationMessage,
   DocumentView,
+  Inbox,
   Matter,
   Neighbor,
   NewReview,
   ReviewOutcome,
   ReviewRecord,
   ReviewTarget,
+  MessagePage,
+  RouteDecision,
   Run,
   RunDetail,
   SearchResult,
+  StoredSummary,
 } from "./types";
 
 export class ApiError extends Error {
@@ -78,6 +85,28 @@ export const api = {
     request<ReviewRecord[]>("GET", `/matters/${q(matterId)}/reviews`),
   submitReview: (review: NewReview) => request<ReviewOutcome>("POST", "/reviews", review),
   document: (versionId: string) => request<DocumentView>("GET", `/documents/${q(versionId)}`),
+  // LEX-010 workspace.
+  route: (text: string) => request<RouteDecision>("POST", "/chat/route", { text }),
+  inbox: () => request<Inbox>("GET", "/inbox"),
+  conversations: (matterId: string) =>
+    request<Conversation[]>("GET", `/matters/${q(matterId)}/conversations`),
+  createConversation: (matterId: string, title: string) =>
+    request<Conversation>("POST", `/matters/${q(matterId)}/conversations`, { title }),
+  messages: (conversationId: string) =>
+    request<MessagePage>("GET", `/conversations/${q(conversationId)}/messages`),
+  postMessage: (
+    conversationId: string,
+    body: { text: string; research?: boolean; run_id?: string },
+  ) =>
+    request<{ message: ConversationMessage; run_id: string | null }>(
+      "POST",
+      `/conversations/${q(conversationId)}/messages`,
+      body,
+    ),
+  compare: (left: string, right: string) =>
+    request<Comparison>("GET", `/compare?left=${q(left)}&right=${q(right)}`),
+  summary: (matterId: string, versionId: string) =>
+    request<StoredSummary>("GET", `/matters/${q(matterId)}/summaries?version_id=${q(versionId)}`),
   search: (text: string) => request<SearchResult>("GET", `/search?q=${q(text)}`),
   neighbors: (key: string, direction: "in" | "out") =>
     request<Neighbor[]>("GET", `/graph/neighbors?key=${q(key)}&direction=${direction}`),

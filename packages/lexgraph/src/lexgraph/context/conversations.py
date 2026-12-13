@@ -104,7 +104,11 @@ class ConversationStore:
                 "SELECT 1 FROM conversations WHERE conversation_id = %s FOR UPDATE",
                 (conversation_id,),
             )
-            await _check_links(conn, conversation, message.in_reply_to, run_id)
+            if run_id is not None:  # serializes linking one run from two conversations
+                await conn.execute(
+                    "SELECT 1 FROM workflow_runs WHERE run_id = %s FOR UPDATE", (run_id,)
+                )
+            await _check_links(conn, conversation, message.in_reply_to, run_id, actor.user_id)
             row = await (
                 await conn.execute(
                     "INSERT INTO conversation_messages (message_id, conversation_id, seq, role,"
@@ -132,7 +136,7 @@ class ConversationStore:
         """Validate a message before anything is started on its behalf (e.g. a run)."""
         conversation = await self.get(actor, conversation_id, Permission.RUN_WORKFLOW)
         async with self._db.transaction() as conn:
-            await _check_links(conn, conversation, message.in_reply_to, None)
+            await _check_links(conn, conversation, message.in_reply_to, None, actor.user_id)
         return conversation
 
     async def messages(
@@ -177,7 +181,10 @@ async def _check_links(
     conversation: Conversation,
     in_reply_to: uuid.UUID | None,
     run_id: uuid.UUID | None,
+    author: uuid.UUID,
 ) -> None:
+    """The replied-to message is in the conversation; a linked run is in its matter, was
+    started by the message's author, and is not linked to another message."""
     checks: list[tuple[str, tuple[Any, ...], str]] = []
     if in_reply_to is not None:
         checks.append(
@@ -192,9 +199,12 @@ async def _check_links(
         checks.append(
             (
                 "SELECT 1 FROM workflow_runs r JOIN conversations c ON c.matter_id = r.matter_id"
-                " AND c.tenant_id = r.tenant_id WHERE r.run_id = %s AND c.conversation_id = %s",
-                (run_id, conversation.conversation_id),
-                "the run is not in this conversation's matter",
+                " AND c.tenant_id = r.tenant_id WHERE r.run_id = %s AND c.conversation_id = %s"
+                " AND r.created_by = %s AND NOT EXISTS"
+                " (SELECT 1 FROM conversation_messages m WHERE m.run_id = r.run_id)",
+                (run_id, conversation.conversation_id, author),
+                "the run is not one you started in this conversation's matter, or it is"
+                " already linked to a message",
             )
         )
     for statement, params, message in checks:

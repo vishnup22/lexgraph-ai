@@ -1,14 +1,19 @@
-import { useEffect, useState } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { ApiError, api } from "./lib/api";
 import { useRoute } from "./lib/route";
 import type { Actor } from "./lib/types";
+import { useTheme } from "./lib/theme";
+import { ChatPage } from "./pages/ChatPage";
+import { ComparePage } from "./pages/ComparePage";
 import { GraphPage } from "./pages/GraphPage";
+import { HomePage } from "./pages/HomePage";
+import { LibraryPage } from "./pages/LibraryPage";
 import { LoginPage } from "./pages/LoginPage";
 import { MatterPage } from "./pages/MatterPage";
 import { MattersPage } from "./pages/MattersPage";
 import { ReaderPage } from "./pages/ReaderPage";
+import { ReviewsPage } from "./pages/ReviewsPage";
 import { RunPage } from "./pages/RunPage";
-import { SearchPage } from "./pages/SearchPage";
 
 export function App() {
   const [actor, setActor] = useState<Actor | null | undefined>(undefined);
@@ -34,19 +39,33 @@ export function App() {
   );
 }
 
+const NAV: [string, string][] = [
+  ["#/", "Home"],
+  ["#/chat", "Chat"],
+  ["#/matters", "Matters"],
+  ["#/library", "Library"],
+  ["#/reviews", "Reviews"],
+];
+
 function Shell({ actor, onLogout }: { actor: Actor; onLogout: () => void }) {
+  const [theme, toggleTheme] = useTheme();
   return (
     <div className="min-h-screen">
       <header className="flex items-center gap-6 border-b border-stone-300 bg-white px-6 py-3">
         <span className="font-semibold">LexGraph AI</span>
-        <nav className="flex gap-4 text-sm">
-          <a href="#/">Matters</a>
-          <a href="#/search">Search</a>
-          <a href="#/graph">Ontology</a>
+        <nav className="flex gap-4 text-sm" aria-label="Workspace">
+          {NAV.map(([href, label]) => (
+            <a key={href} href={href}>
+              {label}
+            </a>
+          ))}
         </nav>
         <span className="ml-auto text-sm text-stone-600">
           {actor.email} · {actor.role}
         </span>
+        <button className="text-sm underline" onClick={toggleTheme}>
+          {theme === "dark" ? "Light mode" : "Dark mode"}
+        </button>
         <button className="text-sm underline" onClick={onLogout}>
           Sign out
         </button>
@@ -58,13 +77,25 @@ function Shell({ actor, onLogout }: { actor: Actor; onLogout: () => void }) {
   );
 }
 
+type View = (id: string | undefined, params: URLSearchParams, actor: Actor) => ReactNode;
+
+const VIEWS: Record<string, View> = {
+  matters: (id) => (id ? <MatterPage matterId={id} /> : <MattersPage />),
+  runs: (id, _params, actor) => (id ? <RunPage runId={id} actor={actor} /> : <ReviewsPage />),
+  reader: (id, params) => (id ? <ReaderPage versionId={id} params={params} /> : <LibraryPage />),
+  chat: (_id, params) => <ChatPage params={params} />,
+  library: () => <LibraryPage />,
+  search: () => <LibraryPage />,
+  compare: (_id, params) => (
+    <ComparePage left={params.get("left") ?? ""} right={params.get("right") ?? ""} />
+  ),
+  reviews: () => <ReviewsPage />,
+  graph: (_id, params) => <GraphPage initialKey={params.get("key") ?? ""} />,
+};
+
 function Page({ actor }: { actor: Actor }) {
   const { path, params } = useRoute();
-  const [section, id] = path;
-  if (section === "matters" && id) return <MatterPage matterId={id} />;
-  if (section === "runs" && id) return <RunPage runId={id} actor={actor} />;
-  if (section === "reader" && id) return <ReaderPage versionId={id} params={params} />;
-  if (section === "search") return <SearchPage />;
-  if (section === "graph") return <GraphPage initialKey={params.get("key") ?? ""} />;
-  return <MattersPage />;
+  const [section = "", id] = path;
+  const view = Object.hasOwn(VIEWS, section) ? VIEWS[section] : undefined;
+  return view ? view(id, params, actor) : <HomePage actor={actor} />;
 }

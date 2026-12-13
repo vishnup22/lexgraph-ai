@@ -36,8 +36,8 @@ deployment, no spending.
 | LEX-006 | Agentic workflow orchestration | WP07, WP09, WP10 | LEX-002, LEX-004 | merged (PR #7) |
 | LEX-007 | Independent evidence and assertion verification | WP08, WP09 | LEX-006 | merged (PR #8) |
 | LEX-008 | Human validation and approval workflows | WP11 | LEX-003, LEX-004, LEX-006 | merged (PR #9) |
-| LEX-009 | Document intelligence and hierarchical summarization | WP03, WP12 | LEX-004, LEX-008 | merged (see PR) |
-| LEX-010 | Attorney-first conversational workspace | WP12, WP13 | LEX-004 – LEX-009 | planned |
+| LEX-009 | Document intelligence and hierarchical summarization | WP03, WP12 | LEX-004, LEX-008 | merged (PR #10) |
+| LEX-010 | Attorney-first conversational workspace | WP12, WP13 | LEX-004 – LEX-009 | merged (see PR) |
 | LEX-011 | Evaluation and benchmarking infrastructure | WP14 | LEX-002 – LEX-007 | planned |
 | LEX-012 | Security, reliability and deployment preparation | WP15, WP16 | all | planned |
 

@@ -1,8 +1,14 @@
 import { useEffect } from "react";
+import {
+  ParagraphSummaryAside,
+  SummaryBanner,
+  summaryLabel,
+  summaryUsable,
+} from "../components/SummaryColumn";
 import { ErrorText } from "../components/ui";
 import { api } from "../lib/api";
 import { segment } from "../lib/evidence";
-import type { Paragraph } from "../lib/types";
+import type { Paragraph, StoredSummary } from "../lib/types";
 import { useAsync } from "../lib/useAsync";
 
 interface Focus {
@@ -14,6 +20,11 @@ interface Focus {
 /** Legal reader: immutable source text with citation spans and the selected evidence span. */
 export function ReaderPage({ versionId, params }: { versionId: string; params: URLSearchParams }) {
   const document = useAsync(() => api.document(versionId), `doc:${versionId}`);
+  const matterId = params.get("matter") ?? "";
+  const summary = useAsync<StoredSummary | null>(
+    () => (matterId ? api.summary(matterId, versionId) : Promise.resolve(null)),
+    `summary:${matterId}:${versionId}`,
+  );
   const focus: Focus = {
     paragraphId: params.get("p"),
     start: params.has("start") ? Number(params.get("start")) : null,
@@ -48,12 +59,56 @@ export function ReaderPage({ versionId, params }: { versionId: string; params: U
         · acquired {new Date(doc.acquired_at).toLocaleDateString()} · licence {doc.license} ·
         version {doc.version_id}
       </p>
-      <div className="mt-4 space-y-3">
-        {doc.paragraphs.map((p) => (
-          <ParagraphView key={p.paragraph_id} paragraph={p} focus={focus} />
-        ))}
-      </div>
+      {matterId && <SummaryStatus error={summary.error} summary={summary.data} />}
+      <Paragraphs paragraphs={doc.paragraphs} focus={focus} summary={summary.data} />
     </article>
+  );
+}
+
+function SummaryStatus({
+  error,
+  summary,
+}: {
+  error: string | null;
+  summary: StoredSummary | null;
+}) {
+  if (summary) return <SummaryBanner summary={summary} />;
+  return error ? (
+    <p className="mt-2 text-sm text-stone-600">
+      No summary of this document in the matter: {error}
+    </p>
+  ) : null;
+}
+
+/** The original paragraphs; with a summary, each beside the summary made from its text. */
+function Paragraphs({
+  paragraphs,
+  focus,
+  summary,
+}: {
+  paragraphs: Paragraph[];
+  focus: Focus;
+  summary: StoredSummary | null;
+}) {
+  const shown = summary && summaryUsable(summary) ? summary : null;
+  const byId = new Map(shown?.report.paragraphs.map((s) => [s.paragraph_id, s]));
+  return (
+    <div className="mt-4 space-y-3">
+      {paragraphs.map((p) =>
+        shown ? (
+          <div key={p.paragraph_id} className="grid gap-4 md:grid-cols-[3fr_2fr]">
+            <ParagraphView paragraph={p} focus={focus} />
+            <ParagraphSummaryAside
+              summary={byId.get(p.paragraph_id)}
+              sourceSha256={p.text_sha256}
+              label={summaryLabel(shown)}
+            />
+          </div>
+        ) : (
+          <ParagraphView key={p.paragraph_id} paragraph={p} focus={focus} />
+        ),
+      )}
+    </div>
   );
 }
 
