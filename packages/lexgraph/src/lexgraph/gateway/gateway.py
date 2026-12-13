@@ -15,7 +15,13 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 
 from lexgraph.common.errors import BudgetExceededError
 from lexgraph.common.hashing import sha256_text
-from lexgraph.gateway.client import ChatBackend, ChatRequest, ChatResult, ModelCallError
+from lexgraph.gateway.client import (
+    ChatBackend,
+    ChatRequest,
+    ChatResult,
+    ModelCallError,
+    OpenAICompatibleChat,
+)
 from lexgraph.gateway.config import GatewayConfig, ModelRole
 from lexgraph.gateway.prompts import PromptRegistry, RenderedPrompt
 
@@ -102,6 +108,12 @@ class ModelGateway:
         """The model configured for ``role`` (recorded with derived text it produces)."""
         route = self._config.routes.get(role)
         return route.model_id if route else None
+
+    def models(self) -> dict[str, str]:
+        """Role -> configured model id, for experiment manifests. Any backend other than the
+        production client is named MOCK, whatever its routes call it."""
+        prefix = "" if isinstance(self._backend, OpenAICompatibleChat) else "MOCK:"
+        return {role.value: prefix + r.model_id for role, r in self._config.routes.items()}
 
     async def generate[T: BaseModel](
         self,

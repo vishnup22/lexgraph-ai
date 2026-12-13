@@ -10,6 +10,8 @@ import asyncio
 import hashlib
 import json
 import os
+import shutil
+import subprocess
 import sys
 from collections.abc import Callable, Coroutine
 from dataclasses import asdict
@@ -26,7 +28,7 @@ from lexgraph.acquisition.raw_store import LocalRawStore
 from lexgraph.acquisition.sources.gao_jsonl import ImportSettings, iter_records
 from lexgraph.common.errors import LexGraphError
 from lexgraph.evaluation.benchmark import load_benchmark
-from lexgraph.evaluation.runner import evaluate
+from lexgraph.evaluation.runner import EvaluationSettings, evaluate
 from lexgraph.persistence.ingest import ingest_sources
 from lexgraph.persistence.migrations import apply_migrations
 from lexgraph.retrieval.indexing import Indexer
@@ -114,14 +116,36 @@ async def _acquire(args: argparse.Namespace, _c: Container) -> dict[str, Any]:
     return {**asdict(report), "complete": not report.failed}
 
 
+def checkout_version() -> str:
+    """The git commit this code runs from, marked ``-dirty`` with uncommitted changes."""
+    git, here = shutil.which("git"), Path(__file__).resolve()
+
+    def ask(*arguments: str) -> str:
+        if git is None:
+            raise ValueError("git is not available: pass --code-version")
+        result = subprocess.run(  # noqa: S603 - fixed arguments, resolved executable
+            [git, "-C", str(here.parent), *arguments],
+            capture_output=True,
+            text=True,
+            timeout=30,
+            check=False,
+        )
+        if result.returncode != 0:
+            raise ValueError("this code is not in a git checkout: pass --code-version")
+        return result.stdout.strip()
+
+    ask("ls-files", "--error-unmatch", here.name)  # tracked here, not merely inside some checkout
+    return ask("rev-parse", "HEAD") + ("-dirty" if ask("status", "--porcelain") else "")
+
+
 async def _evaluate(args: argparse.Namespace, c: Container) -> dict[str, Any]:
     snapshot = await c.snapshots.active()
-    report = await evaluate(
-        load_benchmark(Path(args.benchmark)),
-        c.search.backends,
-        snapshot.snapshot_id if snapshot else None,
+    settings = EvaluationSettings(
+        snapshot_id=snapshot.snapshot_id if snapshot else None,
+        code_version=args.code_version or await asyncio.to_thread(checkout_version),
         allow_test=args.allow_test,
     )
+    report = await evaluate(load_benchmark(Path(args.benchmark)), c.search.backends, settings)
     return report.model_dump(mode="json")
 
 
@@ -166,6 +190,12 @@ def _parser() -> argparse.ArgumentParser:
         "--allow-test",
         action="store_true",
         help="include the held-out test split (final evaluation only)",
+    )
+    evaluation.add_argument(
+        "--code-version",
+        type=lambda value: f"declared:{value}",
+        help="the code version, where there is no git checkout to read it from (a container);"
+        " recorded as declared, not verified",
     )
     sub.add_parser("worker")
     return parser

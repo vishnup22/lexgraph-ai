@@ -17,7 +17,7 @@ from lexgraph.evaluation.metrics import (
     reciprocal_rank,
     unsupported_acceptance_rate,
 )
-from lexgraph.evaluation.runner import evaluate, run_citations, run_quotes
+from lexgraph.evaluation.runner import EvaluationSettings, evaluate, run_citations, run_quotes
 
 BENCHMARK = Path(__file__).resolve().parents[3] / "datasets/fixtures/synthetic/benchmark_dev.jsonl"
 
@@ -118,15 +118,25 @@ class TestRunners:
 
     def test_quote_runner_reports_false_acceptance(self) -> None:
         cases = load_benchmark(BENCHMARK).select(QuoteCase, allow_test=False)
-        assert run_quotes(cases) == {"cases": 3, "accuracy": 1.0, "false_acceptance_rate": 0.0}
+        assert run_quotes(cases) == {
+            "cases": 3,
+            "accuracy": 1.0,
+            "false_acceptance_rate": 0.0,
+            "incorrect_cases": [],
+        }
 
     @pytest.mark.anyio
     async def test_report_is_labelled_synthetic_and_skips_retrieval_without_backends(
         self,
     ) -> None:
-        report = await evaluate(load_benchmark(BENCHMARK), None, None)
+        benchmark = load_benchmark(BENCHMARK)
+        settings = EvaluationSettings(snapshot_id=None, code_version="test")
+        report = await evaluate(benchmark, None, settings)
         assert report.is_synthetic
         assert "not accuracy results" in report.notice
+        assert report.manifest_sha256 == report.manifest.sha256()
+        assert report.manifest.benchmark_sha256 == benchmark.sha256
+        assert "MOCK" not in report.notice  # no model was used
         assert not report.includes_test_split
         assert "retrieval" not in report.results
         assert report.results["quotes"]["cases"] == 3

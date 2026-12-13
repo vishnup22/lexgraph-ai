@@ -31,7 +31,7 @@ lexgraph-admin ingest-jsonl <file> --source-system <s> --license <l>
 lexgraph-admin snapshot create <label> && lexgraph-admin snapshot activate <id>
 lexgraph-admin index graph        # if Neo4j is configured
 lexgraph-admin index vectors      # if embeddings + Qdrant are configured
-lexgraph-admin evaluate <benchmark.jsonl>
+lexgraph-admin evaluate <benchmark.jsonl> --code-version <image tag or commit>
 ```
 
 `acquire <manifest> --raw-dir <dir> --authorized` downloads a manifest. Run it only after

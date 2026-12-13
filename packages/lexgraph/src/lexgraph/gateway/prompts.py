@@ -93,6 +93,11 @@ class PromptRegistry:
         """Every model role a registered prompt is routed to."""
         return frozenset(t.role for t in self._templates.values())
 
+    @property
+    def hashes(self) -> dict[str, str]:
+        """Every registered prompt version's content hash, for experiment manifests."""
+        return {key: template.content_hash for key, template in self._templates.items()}
+
     def get(self, prompt_id: str, version: int | None = None) -> PromptTemplate:
         template = (
             self._latest.get(prompt_id)

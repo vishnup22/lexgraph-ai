@@ -2,11 +2,13 @@
 No network acquisition is performed: the acquire command is tested only for refusal."""
 
 import json
+import re
 from pathlib import Path
 
 import pytest
 
 from lexgraph.acquisition.fetcher import AcquisitionNotAuthorizedError
+from lexgraph_api import cli
 from lexgraph_api.cli import main
 
 FIXTURES = Path(__file__).resolve().parents[3] / "datasets" / "fixtures" / "synthetic"
@@ -62,9 +64,10 @@ def test_operator_workflow(
     code, activated = run(capsys, "snapshot", "activate", snapshot_id)
     assert activated["snapshot"]["is_active"] is True  # type: ignore[index]
     benchmark = str(FIXTURES / "benchmark_dev.jsonl")
-    code, evaluation = run(capsys, "evaluate", benchmark)
+    code, evaluation = run(capsys, "evaluate", benchmark, "--code-version", "test")
     assert code == 0
     assert evaluation["is_synthetic"] is True
+    assert evaluation["manifest"]["code_version"] == "declared:test"  # type: ignore[index]
     assert evaluation["snapshot_id"] == int(snapshot_id)
     assert evaluation["results"]["citations"]["cases"] == 3  # type: ignore[index]
     with pytest.raises(SystemExit, match="graph store not configured"):
@@ -100,3 +103,14 @@ def test_acquisition_requires_authorization(
     error = json.loads(capsys.readouterr().err)["error"]
     assert error.startswith(AcquisitionNotAuthorizedError.__name__)
     assert not (tmp_path / "raw").exists()  # nothing was fetched or written
+
+
+def test_the_evaluated_code_version_is_read_from_git(monkeypatch: pytest.MonkeyPatch) -> None:
+    """LEX-011 review regression: the manifest's code version was free text nobody checked."""
+    assert re.fullmatch(r"[0-9a-f]{40}(-dirty)?", cli.checkout_version())
+    monkeypatch.setattr(cli, "__file__", str(Path(json.__file__)))  # not in a checkout of ours
+    with pytest.raises(ValueError, match="--code-version"):
+        cli.checkout_version()
+    monkeypatch.setattr("lexgraph_api.cli.shutil.which", lambda _name: None)
+    with pytest.raises(ValueError, match="git is not available"):
+        cli.checkout_version()
