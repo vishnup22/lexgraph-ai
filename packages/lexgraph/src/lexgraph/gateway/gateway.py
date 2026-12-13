@@ -16,7 +16,7 @@ from pydantic import BaseModel, ConfigDict, ValidationError
 from lexgraph.common.errors import BudgetExceededError
 from lexgraph.common.hashing import sha256_text
 from lexgraph.gateway.client import ChatBackend, ChatRequest, ChatResult, ModelCallError
-from lexgraph.gateway.config import GatewayConfig
+from lexgraph.gateway.config import GatewayConfig, ModelRole
 from lexgraph.gateway.prompts import PromptRegistry, RenderedPrompt
 
 _CORRECTION = (
@@ -92,6 +92,16 @@ class ModelGateway:
     @property
     def prompts(self) -> PromptRegistry:
         return self._prompts
+
+    @property
+    def attempts_per_call(self) -> int:
+        """The most model calls one ``generate`` may make (corrective retries included)."""
+        return self._config.invalid_output_retries + 1
+
+    def model_id(self, role: ModelRole) -> str | None:
+        """The model configured for ``role`` (recorded with derived text it produces)."""
+        route = self._config.routes.get(role)
+        return route.model_id if route else None
 
     async def generate[T: BaseModel](
         self,

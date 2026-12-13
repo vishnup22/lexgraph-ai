@@ -88,7 +88,7 @@ class ResearchReportV2(ResearchReport):
     contrary_recheck: Recheck | None = None  # research v3 (LEX-007)
 
 
-async def _bounded[T](calls: Sequence[Callable[[], Awaitable[T]]]) -> list[T]:
+async def bounded[T](calls: Sequence[Callable[[], Awaitable[T]]]) -> list[T]:
     """Run calls with at most MAX_PARALLEL at a time; results in call order. If one raises
     (revocation, cancellation, budget), the others are cancelled and that error propagates
     unwrapped, so the engine handles it as it would from a single call."""
@@ -181,7 +181,7 @@ class OrchestratedSteps:
 
     async def research(self, ctx: StepContext) -> IssueResearch:
         state = ctx.output("plan", PlanOutput).research.model_copy(deep=True)
-        results = await _bounded([partial(self._search, ctx, s.queries) for s in state.issues])
+        results = await bounded([partial(self._search, ctx, s.queries) for s in state.issues])
         for issue, (passages, trace, failures) in zip(state.issues, results, strict=True):
             add_found(issue, [(p.paragraph_id, p.document_id) for p in passages], failures)
             assess(issue)
@@ -207,7 +207,7 @@ class OrchestratedSteps:
             elif len(queries.setdefault(item.issue, [])) < MAX_CONTRARY_PER_ISSUE:
                 queries[item.issue].append(item.query)
         plan = sorted(queries.items())
-        results = await _bounded([partial(self._search, ctx, q) for _issue, q in plan])
+        results = await bounded([partial(self._search, ctx, q) for _issue, q in plan])
         known = {p for s in research.issues for p in s.paragraph_ids}
         findings: list[ContraryFinding] = []
         merged: RetrievalTrace | None = None
@@ -240,7 +240,7 @@ class OrchestratedSteps:
             state.skipped_reason = "every issue is sufficiently researched or exhausted"
             return state
         tried = {normalized(q) for s in state.issues for q in s.queries}  # shared by the pass
-        traces = await _bounded([partial(self._refine, ctx, s, tried) for s in targets])
+        traces = await bounded([partial(self._refine, ctx, s, tried) for s in targets])
         for trace in traces:
             state.trace = _merge_traces(state.trace, trace)
         state.passes += 1

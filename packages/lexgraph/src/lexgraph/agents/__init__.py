@@ -9,6 +9,7 @@ from lexgraph.agents.brief import brief_workflow
 from lexgraph.agents.ontology import ontology_workflow
 from lexgraph.agents.orchestration import orchestrated_research_workflow
 from lexgraph.agents.research import AgentServices
+from lexgraph.agents.summary import summary_workflow
 from lexgraph.policy.classification import ClassificationPolicy
 from lexgraph.workflows.model import WorkflowDefinition
 
@@ -21,5 +22,6 @@ def workflow_definitions(
         brief_workflow(services, policy),
         ontology_workflow(services),
         assertion_workflow(services),
+        summary_workflow(services),
     ]
     return {d.workflow_type: d for d in definitions}

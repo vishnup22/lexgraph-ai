@@ -360,3 +360,47 @@ follow_up_1 → follow_up_2 → retrieve → synthesize → verify → challenge
 | Ontology relationships and context items are decided through their own flows; here they can only be commented on. | Documented |
 | No review assignment, notifications or per-paragraph review in the reader. | LEX-009, LEX-010 |
 | Revision quality depends on the model; with the MOCK model a revision reproduces the same draft. | NOT YET MEASURED |
+
+## LEX-009 — document intelligence and hierarchical summaries
+
+- **Summaries** (`agents/summary.py`, workflow `document_summary` v1, ADR-0012):
+  - A one-sentence and a short summary of every substantive paragraph, then a document
+    summary with executive summary, key facts, issues, arguments, holdings and outcome.
+  - Stored only in run outputs, never in the corpus. Each paragraph summary carries the
+    source paragraph's hash; the report carries the prompt versions, the model and the label
+    `AI-generated, unreviewed`, and waits at an attorney gate.
+- **Deterministic acceptance:**
+  - Ids outside the batch are rejected; two summaries for one paragraph reject both.
+  - Every quotation must appear verbatim in its source paragraph (`common/quoting.py`).
+  - Every document-summary item must cite paragraphs in scope.
+- **Partial results:** each paragraph that is not summarized is listed with its reason
+  (per-document limit, budget, failed batch, no valid summary). The report says it is partial
+  and lists every reason.
+- **Comparison** (`documents/compare.py`, `GET /api/compare`): no model. Hash alignment,
+  moves first, then word-similarity pairing with a lossless word diff. Oversize input is
+  refused, never truncated.
+- **API and web:** `GET /api/matters/{id}/summaries` returns a matter's latest summary of a
+  version with its review state. The run page shows the summary with its label, coverage
+  counts, the paragraphs not summarized and links to each original paragraph.
+
+### LEX-009 independent review (fixed before merge)
+
+| Finding | Fix | Regression test |
+|---|---|---|
+| The quotation regex could be bypassed: a short quotation shifted the pairing so a fabricated one went unchecked; inner, unclosed and single-quoted quotations were ignored. | Quotation marks are paired strictly in order with no minimum length; inner quotations are checked; single quotes, low-9, guillemets and full-width marks are recognised; unpaired marks reject the summary. | `test_quoting.py` |
+| Corrective retries could use up the call kept for the document summary. | Batches are counted at their maximum calls (retries included) and the document summary keeps as many. | `test_retries_never_spend_the_document_summary_calls` |
+| Short paragraphs (often the operative order) never reached the document summary. | Their original text is given to the document summary, labelled as original, and may be cited. | `test_with_no_paragraph_budget_only_short_originals_are_used` |
+| Whitespace inflated comparison similarity, so unrelated paragraphs were paired; the comparison blocked the event loop. | Similarity is scored on words only, at most 2,000 per paragraph; the comparison runs in a worker thread. | `test_unrelated_paragraphs_of_similar_length_are_not_paired` |
+| A moved paragraph could be paired with another one; ties went to the latest candidate. | Moves are matched before similarity pairing; ties go to the earliest. | `test_a_moved_paragraph_is_matched_before_similar_ones_are_paired` |
+| Whether a duplicate summary was rejected depended on its order. | All summaries for a repeated id are rejected. | `test_accept_keeps_one_valid_summary_per_paragraph` |
+| The UI did not show which paragraphs were left out. | Coverage counts and the list of paragraphs not summarized, with reasons and links. | e2e `a document summary is labelled...` |
+| Model-supplied ids had no length limit; titles entered prompts raw. | Ids are limited to 200 characters; titles are JSON-quoted as data. | (validation) |
+
+### LEX-009 limitations
+
+| Limitation | Target |
+|---|---|
+| A summary that misdescribes its paragraph without quoting it cannot be caught deterministically. The safeguards are the label, the source hash, the link to the original and the attorney gate. | Documented (ADR-0012) |
+| Summary faithfulness and coverage of legal qualifications. | NOT YET MEASURED (LEX-011, needs real models and reviewers) |
+| Summaries are per matter; there is no shared cache for public decisions. | Documented |
+| The reader with summaries beside each original paragraph. | LEX-010 |
