@@ -113,8 +113,21 @@ async function mockApi(
   actor: object | null,
   decisions: unknown[] = [],
   started: unknown[] = [],
+  reviews: unknown[] = [],
+  targetSha: string = GATE.subject_sha256,
 ) {
   let session = actor;
+  // LEX-008 review targets as the API returns them; ``targetSha`` differing from the report
+  // on screen simulates a report that changed between the two fetches.
+  const targets = [
+    { target_type: "report", target_id: "report", sha256: targetSha, label: "Report" },
+    {
+      target_type: "assertion",
+      target_id: "assertions/0",
+      sha256: "b".repeat(64),
+      label: "The evaluation must be documented.",
+    },
+  ];
   const steps = [
     {
       step_index: 5,
@@ -143,6 +156,21 @@ async function mockApi(
     "POST /api/gates/g1/decision": (route) => {
       decisions.push(route.request().postDataJSON());
       return [{ status: "approved" }, 200];
+    },
+    "GET /api/runs/r1/review-targets": () => [targets, 200],
+    "GET /api/runs/r1/reviews": () => [[], 200],
+    "POST /api/reviews": (route) => {
+      reviews.push(route.request().postDataJSON());
+      return [
+        {
+          review_id: "v1",
+          action: "request_revision",
+          gate_status: null,
+          follow_up_run_id: null,
+          invalidated_gates: 1,
+        },
+        201,
+      ];
     },
     [`GET /api/documents/${encodeURIComponent(VERSION)}`]: () => [DOCUMENT, 200],
   };
@@ -203,6 +231,45 @@ test("paralegals cannot decide gates", async ({ page }) => {
     page.getByText("Only an attorney on this matter can decide this gate."),
   ).toBeVisible();
   await expect(page.getByRole("button", { name: "Approve" })).toHaveCount(0);
+});
+
+test("an attorney requests a revision of one assertion, naming its hash", async ({ page }) => {
+  const reviews: unknown[] = [];
+  await mockApi(page, ATTORNEY, [], [], reviews);
+  await page.goto("/#/runs/r1");
+  await page.getByLabel("Item").selectOption("assertions/0");
+  const revise = page.getByRole("button", { name: "Request revision" });
+  await expect(revise).toBeDisabled();
+  await page.getByLabel("Review comment").fill("Cite the rule.");
+  await revise.click();
+  await expect
+    .poll(() => reviews)
+    .toEqual([
+      {
+        matter_id: RUN.matter_id,
+        run_id: "r1",
+        target_type: "assertion",
+        target_id: "assertions/0",
+        target_sha256: "b".repeat(64),
+        action: "request_revision",
+        comment: "Cite the rule.",
+      },
+    ]);
+});
+
+test("reviews are not offered when the report changed since the page loaded", async ({ page }) => {
+  await mockApi(page, ATTORNEY, [], [], [], "c".repeat(64));
+  await page.goto("/#/runs/r1");
+  await expect(page.getByText("The report changed since this page loaded.")).toBeVisible();
+  await expect(page.getByLabel("Review comment")).toHaveCount(0);
+});
+
+test("paralegals may only comment", async ({ page }) => {
+  await mockApi(page, { ...ATTORNEY, role: "paralegal", permissions: ["view_matter"] });
+  await page.goto("/#/runs/r1");
+  await page.getByLabel("Item").selectOption("assertions/0");
+  await expect(page.getByRole("button", { name: "Comment" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Request revision" })).toHaveCount(0);
 });
 
 test("evidence links open the reader with the exact span highlighted", async ({ page }) => {

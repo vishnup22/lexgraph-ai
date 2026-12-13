@@ -33,6 +33,7 @@ from lexgraph_api import (
     routes_matters,
     routes_mcp,
     routes_ontology,
+    routes_reviews,
     routes_verification,
 )
 from lexgraph_api.container import Container, build_container, run_worker
@@ -131,6 +132,7 @@ def create_app(
         routes_context,
         routes_mcp,
         routes_verification,
+        routes_reviews,
     ):
         app.include_router(module.router)
 

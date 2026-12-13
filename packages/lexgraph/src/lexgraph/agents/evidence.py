@@ -4,7 +4,7 @@ Passages are always re-loaded from PostgreSQL (the system of record) and registe
 integrity checks; an agent can only cite ids inside the scope built here.
 """
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 
 from pydantic import BaseModel, ConfigDict
@@ -50,7 +50,7 @@ class EvidenceSet:
             kept, self.registry, tuple(sorted(wanted - {p.paragraph_id for p in kept}))
         )
 
-    def package(self, prompt: RenderedPrompt, extra: dict[str, str]) -> ContextPackage:
+    def package(self, prompt: RenderedPrompt, extra: Mapping[str, object]) -> ContextPackage:
         """Audit record: prompt version and hash, plus each evidence id with its text hash."""
         return ContextPackage(
             prompt_key=prompt.key,

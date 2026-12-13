@@ -315,3 +315,48 @@ follow_up_1 → follow_up_2 → retrieve → synthesize → verify → challenge
 | A quotation that spans two stored paragraphs of the decision is NOT_FOUND. | LEX-009 (document intelligence) |
 | Single quotation marks and quotations of fewer than four words are not checked. | Documented rule |
 | Verification accuracy on real briefs is NOT YET MEASURED. | LEX-011 (WP14; blocked on data access) |
+
+## LEX-008 — human validation and approval workflows
+
+- **Reviews bound to versions** (`workflows/reviews.py`, migration 0008, ADR-0011):
+  - Actions: approve, reject, request revision, request research, comment.
+  - Targets: the report, one assertion, one evidence passage, an ontology relationship or
+    a context item.
+  - Every review names the SHA-256 the reviewer was shown. Run targets also name the step
+    row.
+  - Validity is derived when read: a revised run, a changed matter context or an
+    invalidated gate makes a review "no longer apply". It is never counted as approval.
+- **One code path per decision.**
+  - Report approval and rejection are the gate decision and also record the review.
+  - Revision rewinds to synthesis; the next draft sees the request (prompt `synthesizer`
+    v2, JSON).
+  - Research requests start a linked follow-up run in the same transaction as the review.
+- **Authorization:** only attorneys on the matter decide; any member comments; every
+  action is audited (`review.*`).
+- **Web:** the run page lists what can be reviewed and the review history, and states when
+  a review no longer applies. Actions are offered only while the review targets match the
+  report on screen.
+
+### LEX-008 independent review (fixed before merge)
+
+| Finding | Fix | Regression test |
+|---|---|---|
+| A finding's text (model output) was pasted into the synthesis prompt and into the follow-up question as if the attorney had written it, so injected text could read as an instruction. | Revision requests go to the model as JSON, keeping the attorney's request apart from the finding as drafted; the prompt marks the finding as data. The finding never enters a follow-up question. | `test_revision_rewinds_to_synthesis_and_shows_the_request`, `test_research_request_starts_a_linked_follow_up_run` |
+| A gate decision (gate row, then run row) racing a revision (run row, then gate row) could deadlock and return a 500. | Gate decisions lock the run row first. | `test_a_decision_racing_a_revision_never_deadlocks` |
+| The review form used hashes fetched separately from the report on screen. | Actions are offered only while the two hashes match; otherwise the page asks for a reload. | web typecheck and lint |
+| An active revision request was immediately shown as "no longer applies". | Revision and research requests are actions, not judgments of a version, and are not invalidated by the revision they cause. | `test_revision_rewinds_to_synthesis_and_shows_the_request` |
+| ADR said gate invalidation (e.g. cancellation) invalidates every review of the run. | ADR narrowed: it applies to report decisions. Cancellation does not change the reviewed text. | (documentation) |
+| A revision request was silently dropped when the rerun found no evidence. | Each request is listed under "unanswered" as not addressed. | `test_a_revision_with_no_evidence_is_reported_unaddressed` |
+| A follow-up run's review could bind to a step superseded by a concurrent revision. | The re-check in the run's transaction takes a share lock on the original run. | `test_a_follow_up_run_is_not_kept_without_its_review` |
+| NUL characters in a comment or target id caused a 500. | Rejected by validation (422). | `test_review_requests_are_validated` |
+| Reviews could be deleted. | The trigger blocks DELETE as well as UPDATE. | (migration) |
+| Some tests did not prove their claims: rollback of a follow-up run, the 409 reason, paralegal redirects, a cancelled run. | Tests added or sharpened. | `test_only_attorneys_redirect_and_a_cancelled_run_is_not_revised`, API test |
+
+### LEX-008 limitations
+
+| Limitation | Target |
+|---|---|
+| Approving an assertion or passage records the attorney's judgment. It does not mark the assertion `human_validated` in the report and does not release the run's gate. | Documented (ADR-0011) |
+| Ontology relationships and context items are decided through their own flows; here they can only be commented on. | Documented |
+| No review assignment, notifications or per-paragraph review in the reader. | LEX-009, LEX-010 |
+| Revision quality depends on the model; with the MOCK model a revision reproduces the same draft. | NOT YET MEASURED |

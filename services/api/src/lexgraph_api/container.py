@@ -32,6 +32,7 @@ from lexgraph.security.store import SecurityRepository
 from lexgraph.security.tokens import TokenStore
 from lexgraph.workflows.approvals import ApprovalService
 from lexgraph.workflows.engine import WorkflowEngine
+from lexgraph.workflows.reviews import ReviewService
 from lexgraph.workflows.store import WorkflowStore
 from lexgraph_api.settings import Settings
 
@@ -48,6 +49,7 @@ class Container:
     snapshots: SnapshotRepository
     workflows: WorkflowStore
     approvals: ApprovalService
+    reviews: ReviewService
     context: MatterContextStore
     conversations: ConversationStore
     tokens: TokenStore
@@ -192,6 +194,7 @@ def _assemble(
             worker_id=f"api-{os.getpid()}",
             ceiling=settings.run_budget_ceiling,
         )
+    approvals = ApprovalService(database, security)
     return Container(
         settings=settings,
         database=database,
@@ -199,7 +202,8 @@ def _assemble(
         corpus=corpus,
         snapshots=SnapshotRepository(database),
         workflows=workflows,
-        approvals=ApprovalService(database, security),
+        approvals=approvals,
+        reviews=ReviewService(database, security, approvals, engine),
         context=MatterContextStore(database, security),
         conversations=ConversationStore(database, security),
         tokens=TokenStore(database, security),

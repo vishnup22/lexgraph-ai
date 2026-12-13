@@ -254,6 +254,11 @@ def test_research_run_through_gate(client: TestClient) -> None:
         json={"approve": True, "subject_sha256": gate["subject_sha256"], "rationale": "Reviewed."},
     )
     assert decision.json() == {"status": "approved"}
+    # LEX-008: a gate decision is also the report's review, bound to the step it approved.
+    reviews = client.get(f"/api/runs/{run_id}/reviews").json()
+    assert [(r["target_type"], r["action"], r["current"]) for r in reviews] == [
+        ("report", "approve", True)
+    ]
     client.portal.call(engine.run_next)  # type: ignore[union-attr]
     assert client.get(f"/api/runs/{run_id}").json()["run"]["status"] == "completed"
     assert [r["run_id"] for r in client.get(f"/api/matters/{matter}/runs").json()] == [run_id]
@@ -262,6 +267,52 @@ def test_research_run_through_gate(client: TestClient) -> None:
     login(client, "atty@b.example")
     assert client.get(f"/api/runs/{run_id}").status_code == 404  # other tenant
     assert client.get(f"/api/matters/{matter}/runs").status_code == 404
+
+
+def test_reviews_are_bound_to_what_the_reviewer_saw(client: TestClient) -> None:
+    login(client, "atty@a.example")
+    matter = client.post("/api/matters", json={"name": "Reviews"}, headers=CSRF).json()["matter_id"]
+    started = client.post(
+        f"/api/matters/{matter}/runs",
+        headers=CSRF,
+        json={
+            "workflow_type": "research",
+            "payload": {"question": "Must an evaluation be documented?"},
+        },
+    )
+    run_id = started.json()["run_id"]
+    engine = client.app.state.container.engine  # type: ignore[attr-defined]
+    client.portal.call(engine.run_next)  # type: ignore[union-attr]
+    targets = client.get(f"/api/runs/{run_id}/review-targets").json()
+    assert [t["target_type"] for t in targets] == ["report"]  # MOCK: no assertions
+    report = targets[0]
+    body = {
+        "matter_id": matter,
+        "run_id": run_id,
+        "target_type": "report",
+        "target_id": "report",
+        "target_sha256": report["sha256"],
+        "action": "comment",
+        "comment": "Check the pin cite.",
+    }
+    created = client.post("/api/reviews", json=body, headers=CSRF)
+    assert created.status_code == 201, created.text
+    assert created.json()["action"] == "comment"
+    stale = body | {"action": "approve", "target_sha256": "0" * 64}
+    refused = client.post("/api/reviews", json=stale, headers=CSRF)
+    assert refused.status_code == 409
+    assert "changed since it was shown" in refused.json()["detail"]
+    no_run = {k: v for k, v in body.items() if k != "run_id"}
+    assert client.post("/api/reviews", json=no_run, headers=CSRF).status_code == 422
+    listed = client.get(f"/api/matters/{matter}/reviews").json()
+    assert [(r["comment"], r["current"]) for r in listed] == [("Check the pin cite.", True)]
+    assert client.get(f"/api/runs/{run_id}/reviews?limit=0").status_code == 422
+
+    client.post("/api/auth/logout", headers=CSRF)
+    login(client, "atty@b.example")
+    assert client.get(f"/api/runs/{run_id}/review-targets").status_code == 404
+    assert client.get(f"/api/matters/{matter}/reviews").status_code == 404
+    assert client.post("/api/reviews", json=body, headers=CSRF).status_code == 404
 
 
 def test_upload_classification_budget_ceiling_and_denial_audit(client: TestClient) -> None:
