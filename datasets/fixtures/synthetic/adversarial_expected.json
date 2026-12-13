@@ -1,0 +1,25 @@
+{
+  "_note": "SYNTHETIC. Documented statuses for adversarial_brief.txt (LEX-007), in text order. Labelled by the developer to test deterministic rules; not legal-accuracy ground truth.",
+  "citations": [
+    {"raw": "B-900010, June 9, 2025", "status": "verified", "case": "genuine citation after a quotation"},
+    {"raw": "B-900010, June 9, 2025", "status": "verified", "case": "genuine citation, misattributed quotation"},
+    {"raw": "B-900001.2, March 3, 2026", "status": "verified", "case": "genuine citation, truncated quotation"},
+    {"raw": "Id. at 6", "status": "verified", "case": "short form inherits its antecedent"},
+    {"raw": "B-900001.2, March 3, 2026", "status": "verified", "case": "genuine citation, altered quotation"},
+    {"raw": "B-999999, Jan. 1, 2024", "status": "not_in_corpus", "case": "fabricated docket"},
+    {"raw": "AR, Tab 4 at 2", "status": "not_an_authority", "case": "record citation"},
+    {"raw": "B-900010, June 9, 2024", "status": "metadata_mismatch", "case": "wrong decision date"}
+  ],
+  "quotations": [
+    {"starts": "Contracting officers are required", "status": "verified", "case": "genuine whole sentence"},
+    {"starts": "An agency must adequately document", "status": "not_found", "case": "genuine words from another decision (misattributed)"},
+    {"starts": "reevaluate proposals", "status": "needs_review", "match": "truncated", "case": "drops the 'unless' qualification"},
+    {"starts": "The protest is sustained.", "status": "verified", "case": "attributed through Id."},
+    {"starts": "the record contains no contemporaneous", "status": "not_found", "case": "one word altered (outstanding -> excellent)"},
+    {"starts": "Agencies need not document", "status": "source_unavailable", "case": "attributed to a fabricated docket"},
+    {"starts": "the evaluation record is the heart", "status": "unattributed", "case": "no citation in its paragraph"},
+    {"starts": "best-value tradeoff", "status": "too_short", "case": "a term, not a quotation to check"},
+    {"starts": "rated the awardee's proposal", "status": "source_unavailable", "case": "attributed to the agency record"},
+    {"starts": "The protest is denied.", "status": "verified", "case": "genuine quotation; the citation's date is wrong"}
+  ]
+}

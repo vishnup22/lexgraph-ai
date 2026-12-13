@@ -123,6 +123,36 @@ export interface ContraryFinding {
   title: string;
 }
 
+/** One supported assertion re-assessed against possible contrary authority only. */
+export interface ContraryCheck {
+  assertion: number;
+  status: AssertionStatus;
+  verifier_quotes: QuoteResult[];
+  issues: string[];
+}
+
+export interface ContraryRecheck {
+  checks: ContraryCheck[];
+  not_rechecked: number[];
+  not_rechecked_reason: string | null;
+  evidence_not_shown: string[];
+  skipped_reason: string | null;
+}
+
+/** The gated report of a single-assertion verification run (LEX-007). */
+export interface AssertionReport {
+  assertion: string;
+  snapshot_id: number;
+  status: AssertionStatus;
+  explanation: string[];
+  result: VerifiedAssertion;
+  coverage_note: string;
+  retrieval_failures: Record<string, string>;
+  examined: string[];
+  omitted_evidence: string[];
+  disclaimer: string;
+}
+
 /** The gated report step output (research or brief workflow). */
 export interface Report {
   question?: string;
@@ -144,6 +174,7 @@ export interface Report {
   contrary_candidates?: ContraryFinding[];
   quality_flags?: string[];
   evidence_beyond_limit?: string[];
+  contrary_recheck?: ContraryRecheck | null;
 }
 
 export interface CitationView {

@@ -266,3 +266,52 @@ follow_up_1 → follow_up_2 → retrieve → synthesize → verify → challenge
 | A failed step attempt does not persist the model calls it charged, so a retry may spend them again (pre-existing; bounded by `max_attempts`). | LEX-012 |
 | "Possible contrary authority" means a passage found only by adverse queries; it is not verified as adverse. | LEX-007 (assertion verification) |
 | A cancelled provider call may still be billed by the provider. | Inherent |
+
+## LEX-007 — independent evidence and assertion verification
+
+- **Deterministic text check** (`verification/text_check.py`, `POST
+  /api/verification/check-text`). No model is called, and the pasted text is neither stored
+  nor logged. Every citation is checked against the active snapshot. Every double-quoted
+  passage of four or more words is attributed to a citation in its paragraph: the first one
+  after it, otherwise the last one before it ("Id." inherits its antecedent). It is then
+  located in the cited decision's stored text. A genuine quotation attributed to the wrong
+  decision is NOT_FOUND. Statuses: verified, needs_review (altered or truncated),
+  not_found, unverifiable, source_unavailable, unattributed, too_short. Quotations beyond
+  300, and paragraphs whose quotation marks do not pair up, are counted as not checked.
+- **Single-assertion workflow** (`assertion_verification` v1): retrieve, then the
+  independent verifier (`AssertionVerifier.assess`, existing rules), then a report with an
+  explanation built by fixed rules, and the attorney gate.
+- **Contrary recheck** (`research` v3): each supported assertion (at most 10) is
+  re-assessed against the possible contrary authority only (at most 8 passages). A
+  CONTRADICTED result needs verified quotations. It is a quality flag and never changes the
+  assertion's own status. v2 and v1 runs resume with their own steps.
+- **Adversarial fixtures** (`adversarial_brief.txt` with `adversarial_expected.json`, both
+  SYNTHETIC): a fabricated docket, a misattributed quotation, a dropped qualification, an
+  altered word, a short form, a record citation, an unattributed quotation and a wrong
+  date. Each gets its documented status.
+- **Fixed during implementation:** a quotation directly before a citation was read as part
+  of the stated case name, so the name could never be confirmed (NAME_AMBIGUOUS).
+  Sentence punctuation followed by a closing quotation mark now ends the name search.
+
+### LEX-007 independent review (fixed before merge)
+
+| Finding | Fix | Regression test |
+|---|---|---|
+| A quotation wrapping onto a new line shifted the pairing of every later quotation mark. | Pairing within each paragraph; single newlines allowed; unbalanced marks counted (`unpaired_marks`). | `test_quotations_are_paired_within_paragraphs` |
+| A quotation in a parenthetical, or in another sentence, was attributed to the next citation and reported as misattributed. | Fixed rules: enclosing parenthetical, then a citation in the same sentence; otherwise unattributed. | `test_attribution_follows_the_fixed_rules` |
+| Quotations that could not be compared (heavily edited) were reported NOT_FOUND. | New UNVERIFIABLE status. | `test_quotations_that_could_not_be_compared_are_not_reported_as_wrong` |
+| A citation partly outside the corpus made its quotation NOT_FOUND. | SOURCE_UNAVAILABLE when the citation is not fully in the corpus. | same |
+| A decision with no stored text gave NOT_FOUND. | SOURCE_UNAVAILABLE. | `test_a_cited_decision_without_text_is_not_reported_as_verified` |
+| The quotation matching blocked the API event loop. | Runs in a worker thread; paragraph bounds computed once. | (behavioural; covered by the API test) |
+| The advisory recheck could exhaust the budget and fail the run. | Rechecks only what the remaining budget allows, keeping the challenge step's calls; stops on token exhaustion. | `test_the_recheck_never_spends_the_budget_later_steps_need` |
+| Assertions not rechecked, and candidates not shown, were invisible to the attorney. | Quality flags for every gap; the web report shows the recheck. | `test_recheck_flags_report_contradictions_and_everything_not_rechecked` |
+| The run page crashed on an assertion-verification report. | A dedicated report view, chosen by workflow type. | web typecheck |
+
+### LEX-007 limitations
+
+| Limitation | Target |
+|---|---|
+| A quotation is attributed only through a citation in its own sentence or an enclosing parenthetical; block quotations and quotations attributed elsewhere are UNATTRIBUTED (not checked). | LEX-011 (measure on real briefs) |
+| A quotation that spans two stored paragraphs of the decision is NOT_FOUND. | LEX-009 (document intelligence) |
+| Single quotation marks and quotations of fewer than four words are not checked. | Documented rule |
+| Verification accuracy on real briefs is NOT YET MEASURED. | LEX-011 (WP14; blocked on data access) |

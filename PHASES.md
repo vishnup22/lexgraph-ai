@@ -33,8 +33,8 @@ deployment, no spending.
 | LEX-003 | Semantic legal ontology | WP04 | LEX-002 | merged (PR #4) |
 | LEX-004 | Context engineering and management | WP11 | LEX-001 | merged (PR #5) |
 | LEX-005 | MCP gateway and architectural flexibility | WP06 | LEX-002 | merged (PR #6) |
-| LEX-006 | Agentic workflow orchestration | WP07, WP09, WP10 | LEX-002, LEX-004 | merged (see PR) |
-| LEX-007 | Independent evidence and assertion verification | WP08, WP09 | LEX-006 | planned |
+| LEX-006 | Agentic workflow orchestration | WP07, WP09, WP10 | LEX-002, LEX-004 | merged (PR #7) |
+| LEX-007 | Independent evidence and assertion verification | WP08, WP09 | LEX-006 | merged (see PR) |
 | LEX-008 | Human validation and approval workflows | WP11 | LEX-003, LEX-004, LEX-006 | planned |
 | LEX-009 | Document intelligence and hierarchical summarization | WP03, WP12 | LEX-004, LEX-008 | planned |
 | LEX-010 | Attorney-first conversational workspace | WP12, WP13 | LEX-004 – LEX-009 | planned |

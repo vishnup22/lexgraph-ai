@@ -1,4 +1,4 @@
-import type { ContraryFinding, IssueState, Report } from "../lib/types";
+import type { ContraryFinding, ContraryRecheck, IssueState, Report } from "../lib/types";
 import { AssertionCard } from "./AssertionCard";
 import { EvidenceLink } from "./EvidenceLink";
 import { Section } from "./ui";
@@ -64,6 +64,33 @@ function Contrary({ candidates }: { candidates: ContraryFinding[] | undefined })
   );
 }
 
+function Recheck({ recheck }: { recheck: ContraryRecheck | null | undefined }) {
+  if (!recheck || recheck.skipped_reason) return null;
+  return (
+    <Section title="Recheck against possible contrary authority">
+      <ul className="space-y-1 text-sm">
+        {recheck.checks.map((c) => (
+          <li key={c.assertion}>
+            Assertion {c.assertion + 1}: {c.status.replaceAll("_", " ")}
+            {c.verifier_quotes
+              .filter((q) => q.passed)
+              .map((q, i) => (
+                <span key={i}>
+                  {" "}
+                  <EvidenceLink id={q.evidence_id} />
+                </span>
+              ))}
+          </li>
+        ))}
+      </ul>
+      <p className="mt-1 text-xs text-stone-600">
+        A recheck never changes an assertion's own status; it shows where retrieved contrary
+        candidates may cut against it.
+      </p>
+    </Section>
+  );
+}
+
 export function ReportView({ report }: { report: Report }) {
   const failures = Object.entries(report.retrieval_failures ?? {});
   return (
@@ -118,6 +145,7 @@ export function ReportView({ report }: { report: Report }) {
         </Section>
       )}
       <Contrary candidates={report.contrary_candidates} />
+      <Recheck recheck={report.contrary_recheck} />
       <List title="Planned issues not researched" items={report.not_researched} />
       <List
         title="Unsupported concerns raised (no verified evidence)"
