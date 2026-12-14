@@ -7,6 +7,7 @@ than 408/429 fail immediately. The API key is sent only as a header and never lo
 
 import asyncio
 import os
+import re
 import time
 from typing import Any, Protocol
 
@@ -67,6 +68,15 @@ def _body(route: ModelRoute, request: ChatRequest) -> dict[str, Any]:
     return body
 
 
+def _model_id(payload: Any, route: ModelRoute) -> str:
+    """The model the provider says it used. It is stored with every call, so it must be a
+    plain identifier: anything else is a malformed response, not something to repair."""
+    reported = str(payload.get("model") or route.model_id)
+    if not re.fullmatch(r"[ -~]{1,200}", reported):
+        raise ValueError("the model id is not printable ASCII of at most 200 characters")
+    return reported
+
+
 def _parse(payload: Any, route: ModelRoute, started: float, attempts: int) -> ChatResult:
     try:
         choice = payload["choices"][0]
@@ -76,7 +86,7 @@ def _parse(payload: Any, route: ModelRoute, started: float, attempts: int) -> Ch
             raise TypeError("content is not text")
         return ChatResult(
             text=text,
-            model_id=str(payload.get("model") or route.model_id),
+            model_id=_model_id(payload, route),
             input_tokens=int(usage.get("prompt_tokens", 0)),
             output_tokens=int(usage.get("completion_tokens", 0)),
             latency_ms=int((time.monotonic() - started) * 1000),

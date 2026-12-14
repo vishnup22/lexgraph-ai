@@ -140,7 +140,7 @@ class OntologySteps:
         )
         ctx.record(evidence.package(prompt, {"version_id": version.version_id}))
         await ctx.checkpoint()
-        result = await gateway.generate(prompt, OntologyExtraction, ctx.budget)
+        result = await ctx.guarded(gateway.generate(prompt, OntologyExtraction, ctx.budget))
         provenance = ExtractionProvenance(
             method=ExtractionMethod.MACHINE_EXTRACTED,
             run_id=ctx.run_id,

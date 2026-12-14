@@ -9,6 +9,7 @@ import json
 import logging
 import re
 import time
+import traceback
 import uuid
 from typing import Any
 
@@ -22,8 +23,20 @@ _VALID_CORRELATION_ID = re.compile(r"^[A-Za-z0-9._-]{8,64}$")
 _logger = logging.getLogger("lexgraph.api")
 
 
+def _stack(error: BaseException | None) -> str:
+    parts: list[str] = []
+    while error is not None:
+        kind = type(error)
+        frames = "".join(traceback.format_tb(error.__traceback__))
+        parts.append(f"{kind.__module__}.{kind.__qualname__}\n{frames}")
+        error = error.__cause__ or (None if error.__suppress_context__ else error.__context__)
+    return "caused by ".join(parts)
+
+
 class JsonFormatter(logging.Formatter):
-    """One JSON object per line. Messages must never contain secrets or document content."""
+    """One JSON object per line. Messages must never contain secrets or document content.
+    An exception is logged as its type and stack, without its message: driver and validation
+    errors quote the text they failed on, which may be privileged."""
 
     def format(self, record: logging.LogRecord) -> str:
         payload: dict[str, Any] = {
@@ -35,7 +48,7 @@ class JsonFormatter(logging.Formatter):
         }
         payload.update(getattr(record, "fields", {}))
         if record.exc_info:
-            payload["exception"] = self.formatException(record.exc_info)
+            payload["exception"] = _stack(record.exc_info[1])
         return json.dumps(payload, default=str)
 
 
@@ -45,6 +58,14 @@ def configure_logging(level: str) -> None:
     root = logging.getLogger()
     root.handlers = [handler]
     root.setLevel(level)
+    # uvicorn installs its own handlers: its errors go through the formatter above, and its
+    # access log is dropped, because it records query strings (a search may be privileged).
+    # ``CorrelationIdMiddleware`` logs every request without them.
+    for name in ("uvicorn", "uvicorn.error", "uvicorn.access"):
+        logging.getLogger(name).handlers = []
+    logging.getLogger("uvicorn.error").propagate = True
+    logging.getLogger("uvicorn").propagate = True
+    logging.getLogger("uvicorn.access").propagate = False
 
 
 def _inbound_correlation_id(scope: Scope) -> str | None:

@@ -74,6 +74,30 @@ def budget_state(budget: Budget) -> dict[str, int]:
     }
 
 
+@dataclass(frozen=True, slots=True)
+class FailedAttempt:
+    """A step attempt that produced no stored output."""
+
+    index: int
+    error: str
+    context: StepContext
+    retry: bool
+
+
+async def _insert_calls(conn: Connection, run: RunRecord, index: int, ctx: StepContext) -> None:
+    """A NUL in a record (a provider's text) is stored as U+FFFD: refusing it would also lose
+    the count of the failed attempt, and the run would be repeated for ever."""
+    for record in ctx.budget.records:
+        fields = {
+            name: value.replace("\x00", "\ufffd") if isinstance(value, str) else value
+            for name, value in record.model_dump(mode="json").items()
+        }
+        await conn.execute(
+            "INSERT INTO model_calls (run_id, step_index, record) VALUES (%s, %s, %s)",
+            (run.run_id, index, Jsonb(fields)),
+        )
+
+
 class WorkflowStore:
     def __init__(self, database: Database) -> None:
         self._db = database
@@ -183,11 +207,7 @@ class WorkflowStore:
     ) -> None:
         for package in ctx.packages:
             await self._insert_package(conn, run, index, package)
-        for record in ctx.budget.records:
-            await conn.execute(
-                "INSERT INTO model_calls (run_id, step_index, record) VALUES (%s, %s, %s)",
-                (run.run_id, index, Jsonb(record.model_dump(mode="json"))),
-            )
+        await _insert_calls(conn, run, index, ctx)
 
     async def _insert_package(
         self, conn: Connection, run: RunRecord, index: int, package: ContextPackage
@@ -219,17 +239,29 @@ class WorkflowStore:
             )
 
     async def record_failed_attempt(
-        self, run: RunRecord, worker: str, error: str, *, retry: bool
+        self, run: RunRecord, worker: str, attempt: FailedAttempt
     ) -> None:
-        status = RunStatus.PENDING if retry else RunStatus.FAILED
+        """Record the attempt with the budget it spent and the model calls it made, so a
+        retry cannot spend them again and the audit trail shows them."""
+        status = RunStatus.PENDING if attempt.retry else RunStatus.FAILED
         async with self._db.transaction() as conn:
-            await conn.execute(
-                "UPDATE workflow_runs SET status = %s, error = %s,"
-                " step_attempts = step_attempts + 1,"
-                " lease_owner = NULL, lease_expires_at = NULL, updated_at = now()"
-                " WHERE run_id = %s AND lease_owner = %s",
-                (status, error, run.run_id, worker),
-            )
+            owned = await (
+                await conn.execute(
+                    "UPDATE workflow_runs SET status = %s, error = %s, budget = %s,"
+                    " step_attempts = step_attempts + 1,"
+                    " lease_owner = NULL, lease_expires_at = NULL, updated_at = now()"
+                    " WHERE run_id = %s AND lease_owner = %s RETURNING run_id",
+                    (
+                        status,
+                        attempt.error.replace("\x00", "\ufffd"),
+                        Jsonb(budget_state(attempt.context.budget)),
+                        run.run_id,
+                        worker,
+                    ),
+                )
+            ).fetchone()
+            if owned is not None:
+                await _insert_calls(conn, run, attempt.index, attempt.context)
 
     async def gates(self, run_id: uuid.UUID) -> list[dict[str, Any]]:
         async with self._db.transaction() as conn:

@@ -56,6 +56,15 @@ _QUALIFIER = re.compile(
 )
 # A new sentence starts after ., ? or ! (and closing quotes/brackets) before a capital.
 _SENTENCE_BREAK = re.compile(r"[.?!][\"'\u201d\u2019)\]]*\s+(?=[\"'\u201c\u2018(\[]*[A-Z])")
+# ... unless the period ends an abbreviation or an initial ("v.", "Acme Corp.", "U.S."). If it
+# also ends a sentence, two sentences are read as one: that can only flag more, never less.
+_ABBREVIATION = re.compile(
+    r"\b(?:[a-z]|vs|inc|corp|co|cos|ltd|llc|llp|bros|assoc|ass'n|int'l|nat'l|gov't|dep't|dept"
+    r"|no|nos|sec|art|para|pt|cl|ct|cir|dist|fed|reg|supp|comp|gen|rev|stat|mr|mrs|ms|dr|jr|sr"
+    r"|st|cf|e\.g|i\.e)\.$",
+    re.IGNORECASE,
+)
+_MAX_ABBREVIATION = 12
 _CONTEXT_CHARS = 160
 _QUOTE_MARKS = "\"' "
 _INSIGNIFICANT = " \t\n.,;:!?\"'\u201c\u201d\u2018\u2019()[]-\u2013\u2014"
@@ -245,12 +254,23 @@ def _result(
     )
 
 
+def _sentence_breaks(paragraph: str) -> list[int]:
+    """Offsets at which a new sentence starts."""
+    return [
+        m.end()
+        for m in _SENTENCE_BREAK.finditer(paragraph)
+        if not _ABBREVIATION.search(
+            paragraph[max(0, m.start() - _MAX_ABBREVIATION) : m.start() + 1].replace("\u2019", "'")
+        )
+    ]
+
+
 def _in_context(match: QuoteMatch, paragraph: str, offset: int) -> QuoteMatch:
     """Attach the left-out rest of the source sentence(s); flag a possible qualification."""
     spans = match.matched_spans + match.altered_spans + match.omitted_spans
     start = offset + min(s for s, _ in spans)
     end = offset + max(e for _, e in spans)
-    breaks = [m.end() for m in _SENTENCE_BREAK.finditer(paragraph)]
+    breaks = _sentence_breaks(paragraph)
     first = max((b for b in breaks if b <= start), default=0)
     last = min((b for b in breaks if b >= end), default=len(paragraph))
     context = (paragraph[first:start], paragraph[end:last])

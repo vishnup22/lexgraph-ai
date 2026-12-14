@@ -58,35 +58,48 @@ class Count(BaseModel):
 class Behaviour:
     failures_left: int = 0
     exhaust_budget: bool = False
+    charge_second: bool = False  # the second step also makes a model call
+    unstorable: bool = False  # the second step's output contains a NUL character
+    call_error: str | None = None  # recorded with the second step's model call
     # Called inside the second step (e.g. to revoke the creator's access mid-step), then the
     # step reaches a retrieval/model boundary (``checkpoint``) unless ``checkpoint`` is False.
     during_second: Callable[[], Awaitable[None]] | None = None
     checkpoint: bool = True
 
 
+class Note(BaseModel):
+    text: str
+
+
+def _call() -> ModelCallRecord:
+    return ModelCallRecord(
+        prompt_key="demo@1",
+        prompt_hash="h",
+        role="synthesizer",
+        model_id="test-double",
+        input_sha256="i",
+        output_sha256="o",
+        input_tokens=10,
+        output_tokens=2,
+        latency_ms=1,
+        attempts=1,
+        valid=True,
+        error=None,
+        created_at=datetime.now(UTC),
+    )
+
+
 def definition(behaviour: Behaviour) -> WorkflowDefinition:
     async def first(ctx: StepContext) -> Count:
         ctx.record(ContextPackage(prompt_key="demo@1", evidence_ids=("e#p1",), content={"t": 1}))
-        ctx.budget.charge(
-            ModelCallRecord(
-                prompt_key="demo@1",
-                prompt_hash="h",
-                role="synthesizer",
-                model_id="test-double",
-                input_sha256="i",
-                output_sha256="o",
-                input_tokens=10,
-                output_tokens=2,
-                latency_ms=1,
-                attempts=1,
-                valid=True,
-                error=None,
-                created_at=datetime.now(UTC),
-            )
-        )
+        ctx.budget.charge(_call())
         return Count(n=len(ctx.input["topic"]))
 
-    async def second(ctx: StepContext) -> Count:
+    async def second(ctx: StepContext) -> Count | Note:
+        if behaviour.charge_second:
+            ctx.budget.charge(_call().model_copy(update={"error": behaviour.call_error}))
+        if behaviour.unstorable:
+            return Note(text="a\x00b")
         if behaviour.during_second is not None:
             await behaviour.during_second()
             if behaviour.checkpoint:
@@ -466,3 +479,58 @@ async def test_deployment_budget_ceiling(world: World) -> None:
     assert budgets[explicit_run]["max_calls"] == 4
     with pytest.raises(ValidationError):
         BudgetLimits(max_calls=MAX_RUN_CALLS + 1)  # the hard ceiling still applies
+
+
+async def _calls(world: World, run_id: uuid.UUID) -> int:
+    async with world.db.transaction() as conn:
+        row = await (
+            await conn.execute("SELECT count(*) AS n FROM model_calls WHERE run_id = %s", (run_id,))
+        ).fetchone()
+    assert row is not None
+    return int(row["n"])
+
+
+async def test_a_failed_attempt_keeps_the_model_calls_it_made(world: World) -> None:
+    """LEX-012 regression: a retry forgot the calls the failed attempt had charged, so it
+    could spend them again, and the audit trail did not show them."""
+    world.behaviour.failures_left = 1
+    world.behaviour.charge_second = True
+    run_id = await world.start()
+    await world.engine.run_next()
+    run = await world.engine.get_run(world.attorney, run_id)
+    assert run.status is RunStatus.PENDING
+    assert run.budget["calls"] == 2  # the first step's and the failed attempt's
+    assert await _calls(world, run_id) == 2
+    await world.engine.run_next()
+    run = await world.engine.get_run(world.attorney, run_id)
+    assert run.status is RunStatus.AWAITING_APPROVAL
+    assert run.budget["calls"] == 3
+    assert await _calls(world, run_id) == 3
+
+
+async def test_an_output_that_cannot_be_stored_fails_after_bounded_retries(world: World) -> None:
+    """LEX-012 regression: PostgreSQL cannot store a NUL. The failure was raised outside the
+    attempt accounting, so the run was reclaimed and repeated for ever."""
+    world.behaviour.unstorable = True
+    run_id = await world.start()
+    await world.engine.run_next()
+    assert (await world.engine.get_run(world.attorney, run_id)).status is RunStatus.PENDING
+    await world.engine.run_next()
+    run = await world.engine.get_run(world.attorney, run_id)
+    assert run.status is RunStatus.FAILED
+    assert run.error == "second: text contains a NUL character"
+
+
+async def test_an_unstorable_call_record_does_not_lose_the_attempt(world: World) -> None:
+    """LEX-012 review: recording the failed attempt failed on the same NUL, so the attempt was
+    not counted and the run was repeated for ever."""
+    world.behaviour.charge_second = True
+    world.behaviour.call_error = "bad \x00 answer"
+    world.behaviour.failures_left = 2
+    run_id = await world.start()
+    await world.engine.run_next()
+    await world.engine.run_next()
+    run = await world.engine.get_run(world.attorney, run_id)
+    assert run.status is RunStatus.FAILED
+    assert run.budget["calls"] == 3
+    assert await _calls(world, run_id) == 3

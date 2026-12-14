@@ -57,6 +57,30 @@ class QualityReport(BaseModel):
         return all(finding.severity is not Severity.ERROR for finding in self.findings)
 
 
+def damage_findings(text: str) -> list[QualityFinding]:
+    """Signs that the text was damaged before it reached us, or is not text."""
+    findings: list[QualityFinding] = []
+    replacements = text.count("�")
+    if replacements:
+        findings.append(
+            QualityFinding(
+                check=QualityCheck.REPLACEMENT_CHARACTERS,
+                severity=Severity.ERROR,
+                detail=f"{replacements} U+FFFD characters indicate encoding damage",
+            )
+        )
+    controls = len(_CONTROL_CHARS.findall(text))
+    if controls:
+        findings.append(
+            QualityFinding(
+                check=QualityCheck.CONTROL_CHARACTERS,
+                severity=Severity.ERROR,
+                detail=f"{controls} control characters indicate extraction damage",
+            )
+        )
+    return findings
+
+
 def _text_findings(version: DocumentVersion, thresholds: QualityThresholds) -> list[QualityFinding]:
     findings: list[QualityFinding] = []
     text_chars = len(version.raw_text.strip())
@@ -85,25 +109,7 @@ def _text_findings(version: DocumentVersion, thresholds: QualityThresholds) -> l
                 detail="no body paragraphs",
             )
         )
-    replacements = version.raw_text.count("�")
-    if replacements:
-        findings.append(
-            QualityFinding(
-                check=QualityCheck.REPLACEMENT_CHARACTERS,
-                severity=Severity.ERROR,
-                detail=f"{replacements} U+FFFD characters indicate encoding damage",
-            )
-        )
-    controls = len(_CONTROL_CHARS.findall(version.raw_text))
-    if controls:
-        findings.append(
-            QualityFinding(
-                check=QualityCheck.CONTROL_CHARACTERS,
-                severity=Severity.ERROR,
-                detail=f"{controls} control characters indicate extraction damage",
-            )
-        )
-    return findings
+    return findings + damage_findings(version.raw_text)
 
 
 def _footnote_findings(version: DocumentVersion) -> list[QualityFinding]:

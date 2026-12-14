@@ -1,5 +1,6 @@
 """Live PostgreSQL tests for authentication, authorization, isolation and audit (WP15)."""
 
+import asyncio
 import uuid
 
 import psycopg
@@ -9,7 +10,12 @@ from pydantic import SecretStr
 from lexgraph.common.errors import AuthenticationError, AuthorizationError
 from lexgraph.persistence.database import Database
 from lexgraph.security.model import Actor, Permission, Role
-from lexgraph.security.store import MAX_FAILED_LOGINS, NewUser, SecurityRepository
+from lexgraph.security.store import (
+    MAX_DENIAL_ROWS,
+    MAX_FAILED_LOGINS,
+    NewUser,
+    SecurityRepository,
+)
 
 pytestmark = pytest.mark.anyio
 PASSWORD = "correct horse battery staple"  # noqa: S105 - test-only credential
@@ -162,3 +168,35 @@ async def test_denials_are_recorded_and_run_rights_rechecked(
         "target": "GET /api/x",
         "detail": {"reason": "AuthorizationError: no"},
     }
+
+
+async def test_a_flood_of_refusals_is_counted_not_itemized(
+    repo: SecurityRepository, database: Database
+) -> None:
+    """LEX-012: a caller cannot flood the audit log, and no refusal goes uncounted. Refusals
+    run concurrently, so the count must be atomic."""
+    attorney = await login(repo, "atty@a.example")
+    other = uuid.uuid4()
+    total = MAX_DENIAL_ROWS + 25
+    who = ("firm-a", attorney.user_id)
+    await asyncio.gather(*(repo.record_denial(who, f"GET /{n}", "no") for n in range(total)))
+    await repo.record_denial(("firm-a", other), "GET /other", "no")  # its own allowance
+    itemized = await _audit_rows(database, "security.denied")
+    marks = await _audit_rows(database, "security.denials_limited")
+    async with database.transaction() as conn:
+        row = await (
+            await conn.execute(
+                "SELECT sum(denials)::int AS n, count(*)::int AS windows FROM denial_windows"
+                " WHERE actor_id = %s",
+                (attorney.user_id,),
+            )
+        ).fetchone()
+    assert row is not None
+    assert row["n"] == total  # every refusal is counted
+    assert other in [r["actor_id"] for r in itemized]
+    if row["windows"] == 1:  # the flood did not straddle a minute boundary
+        assert len(itemized) == MAX_DENIAL_ROWS + 1
+        assert len(marks) == 1
+        (limited,) = await repo.limited_denials("firm-a")
+        assert (limited["denials"], limited["not_itemized"]) == (total, 25)
+        assert await repo.limited_denials("firm-b") == []

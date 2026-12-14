@@ -9,7 +9,7 @@ model providers are not decided (OPEN-6).
 | Component | Image | Notes |
 |---|---|---|
 | API | `services/api/Dockerfile` | uvicorn, non-root (uid 10001), `/healthz` health check |
-| Worker | same image, `lexgraph-admin worker` | executes workflow runs; scale horizontally (leases) |
+| Worker | same image, `lexgraph-admin worker` | executes workflow runs; scale horizontally (leases). Disable the image's HTTP health check for it: it has no port |
 | Web | `services/web/Dockerfile` | static UI on unprivileged nginx; proxies `/api` (one origin) |
 | PostgreSQL 18 | official | system of record (corpus, workflows, approvals, audit) |
 | Neo4j 5 | official | optional; derived citation graph |
@@ -38,6 +38,40 @@ lexgraph-admin evaluate <benchmark.jsonl> --code-version <image tag or commit>
 acquisition from the named sources is approved (OPEN-2). Without `--authorized` it refuses
 and fetches nothing.
 
+## Smoke test
+
+`uv run python services/api/tests/smoke_local.py` builds the images, starts a throwaway
+Compose project (`compose.smoke.yaml`: own volumes and
+ports, the UI on `127.0.0.1:18080`), loads the SYNTHETIC fixtures and drives the API and the UI through the web
+proxy. A scripted MOCK model on the host answers the worker, so every workflow runs, but the
+result says nothing about accuracy. It needs Docker Desktop, the web dependencies
+(`pnpm install`, `pnpm exec playwright install chromium`) and about 2 GB of free memory. It
+removes the project afterwards.
+
+## Configuration contract
+
+Every variable is described in `.env.example` and validated at startup; an invalid value
+stops the service. What differs between environments:
+
+| Variable | Local | Production |
+|---|---|---|
+| `LEXGRAPH_ENV` | `development` | `production` (the image's default): disables `/docs` and enables the checks below |
+| `LEXGRAPH_SECURE_COOKIES` | `false` over plain HTTP | `true`; anything else is refused |
+| `LEXGRAPH_DATABASE_URL`, `LEXGRAPH_NEO4J_PASSWORD`, `LEXGRAPH_QDRANT_API_KEY` | Compose development credential | from the secret store; the development credential is refused |
+| `LEXGRAPH_RUN_WORKER` | `true` is convenient | `false`; run `lexgraph-admin worker` separately |
+| `LEXGRAPH_MODEL_ROUTES` | unset, or a local model | approved providers only (OPEN-6) |
+| `LEXGRAPH_MAX_CLASSIFICATION` | `0` | as decided with the model provider's terms |
+| `FORWARDED_ALLOW_IPS` | `*` inside Compose | the proxy's address only |
+
+Run PostgreSQL with `log_error_verbosity=terse` (as `compose.yaml` does) and without statement
+parameter logging: its error details quote the text of a refused write.
+
+The proxy's error log is off for `/api/`, because nginx would write search text to it: use the
+access log's status codes and the API's own log.
+
+Request bodies are limited to 2 MiB by both the proxy (`client_max_body_size`) and the API.
+Threats, controls and residual risks are in `docs/threat-model.md`.
+
 ## Production requirements (not yet met; needs approval)
 
 1. **Secrets.** Provide a managed secret store for `LEXGRAPH_DATABASE_URL`, datastore
@@ -45,7 +79,7 @@ and fetches nothing.
 2. **TLS.** Terminate TLS in front of the web proxy and keep `LEXGRAPH_SECURE_COOKIES=true`.
    Set `FORWARDED_ALLOW_IPS` to the proxy's address only.
 3. **Rate limiting.** The login rate limiter is in-process. With more than one API replica,
-   add a shared limiter (e.g. at the proxy or load balancer).
+   add a shared limiter (e.g. at the proxy or load balancer). The same holds for `/mcp`.
 4. **Backups.** Back up PostgreSQL with point-in-time recovery. Neo4j and Qdrant are
    derived: rebuild them with `index graph` and `index vectors`; `reconcile` reports drift.
 5. **Network.** Expose only the web proxy. The API, worker and datastores stay on a

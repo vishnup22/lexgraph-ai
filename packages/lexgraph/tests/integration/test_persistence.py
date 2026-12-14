@@ -4,8 +4,9 @@ from collections.abc import Callable
 
 import psycopg
 import pytest
+from psycopg.types.json import Jsonb
 
-from lexgraph.common.errors import IntegrityError, PolicyViolationError
+from lexgraph.common.errors import IntegrityError, InvalidTextError, PolicyViolationError
 from lexgraph.documents.builder import SourceDocument
 from lexgraph.documents.model import DataClassification
 from lexgraph.ingestion.pipeline import AcceptedDocument, NormalizationConfig, normalize_source
@@ -260,3 +261,20 @@ async def test_shared_corpus_is_public_only(
     assert passages == {}
     lookup = SnapshotDecisionLookup(database, snapshot.snapshot_id)
     assert await lookup.find_dockets(["B-900001.2"]) == {}
+
+
+async def test_a_nul_in_json_never_reaches_the_server(database: Database) -> None:
+    """LEX-012 smoke test: PostgreSQL quotes the document it rejects in its own log, so the
+    check must come first. The literal text backslash-u0000 is not a NUL."""
+    async with database.transaction() as conn:
+        with pytest.raises(InvalidTextError):
+            await conn.execute("SELECT %s::jsonb", (Jsonb({"deep": ["privileged \x00"]}),))
+        # The transaction is still usable: the server never saw an error.
+        for text in ("\\u0000", "\\\\u0000"):
+            row = await (
+                await conn.execute("SELECT %s::jsonb AS value", (Jsonb({"t": text}),))
+            ).fetchone()
+            assert row is not None
+            assert row["value"] == {"t": text}
+        with pytest.raises(InvalidTextError):
+            await conn.execute("SELECT %s::jsonb", (Jsonb("\\\x00"),))

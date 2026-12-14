@@ -52,9 +52,12 @@ function StartRun({ matterId, onStarted }: { matterId: string; onStarted: () => 
   const [question, setQuestion] = useState("");
   const [brief, setBrief] = useState<Brief>(EMPTY_BRIEF);
   const [error, setError] = useState<string | null>(null);
+  const [pending, setPending] = useState(false);
   const submit = (event: SubmitEvent) => {
     event.preventDefault();
+    if (pending) return; // a double click must not start two runs
     setError(null);
+    setPending(true);
     Promise.resolve()
       .then(() =>
         api.startRun(
@@ -71,7 +74,10 @@ function StartRun({ matterId, onStarted }: { matterId: string; onStarted: () => 
         (e: unknown) => {
           setError(e instanceof Error ? e.message : String(e));
         },
-      );
+      )
+      .finally(() => {
+        setPending(false);
+      });
   };
   return (
     <form onSubmit={submit} className="flex flex-col gap-2 rounded border bg-white p-4">
@@ -103,7 +109,11 @@ function StartRun({ matterId, onStarted }: { matterId: string; onStarted: () => 
         <BriefFields brief={brief} onChange={setBrief} />
       )}
       <ErrorText error={error} />
-      <button className="w-fit rounded bg-stone-800 px-3 py-1 text-white" type="submit">
+      <button
+        className="w-fit rounded bg-stone-800 px-3 py-1 text-white disabled:opacity-50"
+        type="submit"
+        disabled={pending}
+      >
         Start
       </button>
     </form>

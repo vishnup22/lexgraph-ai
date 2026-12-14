@@ -1,7 +1,10 @@
+import argparse
 import json
 import logging
 import sys
 from pathlib import Path
+from types import SimpleNamespace
+from typing import cast
 
 import pytest
 from fastapi.testclient import TestClient
@@ -18,8 +21,9 @@ from lexgraph.common.errors import (
 )
 from lexgraph.retrieval.pipeline import RetrievalBackends, RetrievalPipeline
 from lexgraph.retrieval.postgres import PostgresRetrieval
+from lexgraph_api import cli
 from lexgraph_api.app import _status_for, create_app
-from lexgraph_api.container import _config
+from lexgraph_api.container import Container, _config
 from lexgraph_api.deps import RateLimiter
 from lexgraph_api.observability import CORRELATION_HEADER, JsonFormatter, correlation_id_var
 from lexgraph_api.settings import Environment, Settings
@@ -96,7 +100,8 @@ def test_formatter_includes_context_and_exceptions() -> None:
         correlation_id_var.reset(token)
     assert line["message"] == "failed x"
     assert line["correlation_id"] == "ctx-12345678"
-    assert "RuntimeError: boom" in line["exception"]
+    # LEX-012: type and stack only; the message may quote privileged text.
+    assert "builtins.RuntimeError" in line["exception"]
 
 
 def test_production_hides_interactive_docs() -> None:
@@ -180,3 +185,68 @@ def test_example_retrieval_policy_is_valid() -> None:
     example = Path(__file__).resolve().parents[3] / "docs" / "retrieval-policy.example.json"
     config = _config(RetrievalBackends(PostgresRetrieval(None)), example)  # type: ignore[arg-type]
     assert config.ontology_hop is True
+
+
+def test_exceptions_are_logged_without_their_messages() -> None:
+    """LEX-012 regression: driver errors quote the text they failed on, so document content
+    reached the server log."""
+    quoted = " ".join(["privileged", "words"])  # so the source line does not contain it
+    try:
+        try:
+            raise ValueError(quoted)
+        except ValueError as inner:
+            raise RuntimeError(quoted) from inner
+    except RuntimeError:
+        record = logging.LogRecord("x", logging.ERROR, "f", 1, "failed", None, sys.exc_info())
+    logged = JsonFormatter().format(record)
+    assert quoted not in logged
+    assert "builtins.RuntimeError" in logged
+    assert "caused by builtins.ValueError" in logged
+
+
+def test_uvicorn_logs_go_through_the_json_formatter_without_query_strings() -> None:
+    uvicorn_error, access = logging.getLogger("uvicorn.error"), logging.getLogger("uvicorn.access")
+    uvicorn_error.addHandler(logging.StreamHandler())
+    access.addHandler(logging.StreamHandler())
+    create_app(Settings(environment=Environment.TEST))
+    assert uvicorn_error.handlers == []
+    assert uvicorn_error.propagate
+    assert access.handlers == []
+    assert not access.propagate
+
+
+@pytest.mark.parametrize(
+    ("setting", "variable"),
+    [
+        ({"secure_cookies": False}, "LEXGRAPH_SECURE_COOKIES"),
+        (
+            {"database_url": "postgresql://lexgraph:lexgraph-dev-only@db/lexgraph"},
+            "LEXGRAPH_DATABASE_URL",
+        ),
+        ({"neo4j_password": "lexgraph-dev-only"}, "LEXGRAPH_NEO4J_PASSWORD"),
+        ({"qdrant_api_key": "lexgraph-dev-only"}, "LEXGRAPH_QDRANT_API_KEY"),
+    ],
+)
+def test_production_refuses_development_settings(setting: dict[str, object], variable: str) -> None:
+    assert Settings.model_validate(setting)  # allowed in development
+    with pytest.raises(ValidationError, match=variable) as refused:
+        Settings.model_validate({"environment": "production", **setting})
+    assert "postgresql://" not in str(refused.value)
+
+
+@pytest.mark.anyio
+async def test_the_standalone_worker_logs_through_the_json_formatter(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """LEX-012 regression: only the API installed the formatter, so the worker's tracebacks
+    reached the log with their messages."""
+    formatters: list[object] = []
+
+    async def stopped(_engine: object) -> None:
+        formatters.extend(h.formatter for h in logging.getLogger().handlers)
+
+    monkeypatch.setattr(cli, "run_worker", stopped)
+    monkeypatch.setattr(logging.getLogger(), "handlers", [logging.StreamHandler()])
+    container = SimpleNamespace(engine=object(), settings=Settings())
+    await cli._worker(argparse.Namespace(), cast(Container, container))
+    assert [type(f) for f in formatters] == [JsonFormatter]

@@ -7,12 +7,14 @@ audit log as ``security.denied``.
 """
 
 import asyncio
+import json
 import logging
 from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
 from typing import Literal
 
-from fastapi import FastAPI, Request
+from fastapi import FastAPI, Request, Response
+from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel
 
@@ -39,12 +41,21 @@ from lexgraph_api import (
     routes_workspace,
 )
 from lexgraph_api.container import Container, build_container, run_worker
+from lexgraph_api.limits import BodyLimitMiddleware
 from lexgraph_api.observability import CorrelationIdMiddleware, configure_logging
 from lexgraph_api.settings import Environment, Settings
 
 _logger = logging.getLogger("lexgraph.api")
 _INTERNAL = 500
 ContainerFactory = Callable[[Settings], Awaitable[Container]]
+
+
+async def _invalid_request(_request: Request, error: Exception) -> Response:
+    """What is wrong and where, without FastAPI's echo of the input: that may be privileged,
+    and invalid Unicode in it cannot be encoded (it turned the 422 into a 500)."""
+    assert isinstance(error, RequestValidationError)  # noqa: S101 - registered for this type
+    detail = [{key: e[key] for key in ("type", "loc", "msg")} for e in error.errors()]
+    return Response(json.dumps({"detail": detail}), 422, media_type="application/json")
 
 
 class HealthResponse(BaseModel):
@@ -125,7 +136,9 @@ def create_app(
         redoc_url=None,
         openapi_url=None if is_production else "/openapi.json",
     )
-    app.add_middleware(CorrelationIdMiddleware)
+    app.add_exception_handler(RequestValidationError, _invalid_request)
+    app.add_middleware(BodyLimitMiddleware)
+    app.add_middleware(CorrelationIdMiddleware)  # last added runs first: 413s carry the id
     for module in (
         routes_auth,
         routes_matters,

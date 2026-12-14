@@ -35,6 +35,7 @@ from lexgraph.retrieval.indexing import Indexer
 from lexgraph.security.model import Role
 from lexgraph.security.store import NewUser
 from lexgraph_api.container import Container, build_container, run_worker
+from lexgraph_api.observability import configure_logging
 from lexgraph_api.settings import Settings
 
 Command = Callable[[argparse.Namespace, Container], Coroutine[Any, Any, dict[str, Any]]]
@@ -152,6 +153,7 @@ async def _evaluate(args: argparse.Namespace, c: Container) -> dict[str, Any]:
 async def _worker(_args: argparse.Namespace, c: Container) -> dict[str, Any]:
     if c.engine is None:
         raise SystemExit("model gateway not configured (LEXGRAPH_MODEL_ROUTES)")
+    configure_logging(c.settings.log_level)  # a service: JSON lines, exceptions without messages
     await run_worker(c.engine)
     return {}  # pragma: no cover - runs until cancelled
 

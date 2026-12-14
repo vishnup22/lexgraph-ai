@@ -6,11 +6,13 @@ name: lexgraph
 services:
   postgres:
     image: postgres:18.7-alpine
+    # Without DETAIL and CONTEXT lines: they quote the stored text of a refused write.
+    command: ["postgres", "-c", "log_error_verbosity=terse"]
     environment:
       POSTGRES_USER: lexgraph
       POSTGRES_PASSWORD: lexgraph-dev-only
       POSTGRES_DB: lexgraph
-    ports: ["127.0.0.1:55432:5432"]
+    ports: ["127.0.0.1:${LEXGRAPH_POSTGRES_PORT:-55432}:5432"]
     volumes: [postgres-data:/var/lib/postgresql]
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U lexgraph -d lexgraph"]
@@ -23,7 +25,7 @@ services:
     environment:
       NEO4J_AUTH: neo4j/lexgraph-dev-only
       NEO4J_server_memory_heap_max__size: 1G
-    ports: ["127.0.0.1:7687:7687", "127.0.0.1:7474:7474"]
+    ports: ["127.0.0.1:${LEXGRAPH_BOLT_PORT:-7687}:7687", "127.0.0.1:${LEXGRAPH_NEO4J_HTTP_PORT:-7474}:7474"]
     volumes: [neo4j-data:/data]
     healthcheck:
       test: ["CMD-SHELL", "wget -qO- http://localhost:7474 >/dev/null || exit 1"]
@@ -60,13 +62,14 @@ services:
     profiles: [app]
     build: { context: ., dockerfile: services/api/Dockerfile }
     command: ["lexgraph-admin", "worker"]
+    healthcheck: { disable: true }  # the image's check calls the API's HTTP port
     environment: *app-env
     depends_on: [api]
 
   web:
     profiles: [app]
     build: { context: services/web }
-    ports: ["127.0.0.1:8080:8080"]
+    ports: ["127.0.0.1:${LEXGRAPH_WEB_PORT:-8080}:8080"]
     depends_on: [api]
 
 volumes:

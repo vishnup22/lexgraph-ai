@@ -1,0 +1,4 @@
+# Text is stored and checked out with LF on every platform.
+* text=auto eol=lf
+# Fixtures are source documents: their bytes, line endings included, never change.
+datasets/** -text

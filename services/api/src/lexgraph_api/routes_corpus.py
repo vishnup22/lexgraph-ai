@@ -174,7 +174,9 @@ async def search(
     if snapshot is None:
         raise HTTPException(status.HTTP_409_CONFLICT, "no active corpus snapshot")
     flt = MetadataFilter(tribunals=(tribunal,) if tribunal else ())
-    passages, trace = await services.search.retrieve([q], snapshot.snapshot_id, flt)
+    passages, trace = await services.search.retrieve(
+        [q], snapshot.snapshot_id, flt, actor.tenant_id
+    )
     hits = [
         SearchHit(
             paragraph_id=p.paragraph_id,

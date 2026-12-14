@@ -123,17 +123,39 @@ class AuditEntry(BaseModel):
     created_at: datetime
 
 
+class LimitedDenials(BaseModel):
+    actor_id: uuid.UUID | None
+    window_start: datetime
+    denials: int
+    not_itemized: int
+
+
+@router.get("/admin/audit/limited-denials", tags=["admin"])
+async def limited_denials(actor: ActorDep, services: ContainerDep) -> list[LimitedDenials]:
+    """Minutes in which an actor's refusals were counted instead of itemized."""
+    actor.require(Permission.VIEW_AUDIT)
+    rows = await services.security.limited_denials(actor.tenant_id)
+    return [LimitedDenials.model_validate(r) for r in rows]
+
+
 @router.get("/admin/audit", tags=["admin"])
 async def audit_log(
-    actor: ActorDep, services: ContainerDep, limit: Annotated[int, Query(ge=1, le=500)] = 100
+    actor: ActorDep,
+    services: ContainerDep,
+    limit: Annotated[int, Query(ge=1, le=500)] = 100,
+    before: Annotated[int | None, Query(ge=1)] = None,
+    action: Annotated[str | None, Query(min_length=1, max_length=100)] = None,
 ) -> list[AuditEntry]:
+    """The tenant's records, newest first; ``before`` an id gives the next page."""
     actor.require(Permission.VIEW_AUDIT)
     async with services.database.transaction() as conn:
         rows = await (
             await conn.execute(
                 "SELECT audit_id, actor_id, action, target, detail, correlation_id, created_at"
-                " FROM audit_log WHERE tenant_id = %s ORDER BY audit_id DESC LIMIT %s",
-                (actor.tenant_id, limit),
+                " FROM audit_log WHERE tenant_id = %s"
+                " AND (%s::bigint IS NULL OR audit_id < %s) AND (%s::text IS NULL OR action = %s)"
+                " ORDER BY audit_id DESC LIMIT %s",
+                (actor.tenant_id, before, before, action, action, limit),
             )
         ).fetchall()
     return [AuditEntry.model_validate(dict(r)) for r in rows]
