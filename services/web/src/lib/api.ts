@@ -1,6 +1,8 @@
 // Typed API client. Session auth uses an HttpOnly cookie; every request sends the CSRF
 // header (the server requires it on state-changing requests).
 import type {
+  AuditEntry,
+  LimitedDenials,
   Actor,
   Comparison,
   Conversation,
@@ -54,6 +56,7 @@ async function request<T>(method: string, path: string, body?: unknown): Promise
 }
 
 const q = encodeURIComponent;
+export const AUDIT_PAGE_SIZE = 100;
 
 export const api = {
   login: (email: string, password: string) =>
@@ -110,4 +113,12 @@ export const api = {
   search: (text: string) => request<SearchResult>("GET", `/search?q=${q(text)}`),
   neighbors: (key: string, direction: "in" | "out") =>
     request<Neighbor[]>("GET", `/graph/neighbors?key=${q(key)}&direction=${direction}`),
+  audit: (action: string, before: number | null) =>
+    request<AuditEntry[]>(
+      "GET",
+      `/admin/audit?limit=${String(AUDIT_PAGE_SIZE)}` +
+        (before === null ? "" : `&before=${String(before)}`) +
+        (action ? `&action=${q(action)}` : ""),
+    ),
+  limitedDenials: () => request<LimitedDenials[]>("GET", "/admin/audit/limited-denials"),
 };

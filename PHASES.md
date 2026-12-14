@@ -38,8 +38,8 @@ deployment, no spending.
 | LEX-008 | Human validation and approval workflows | WP11 | LEX-003, LEX-004, LEX-006 | merged (PR #9) |
 | LEX-009 | Document intelligence and hierarchical summarization | WP03, WP12 | LEX-004, LEX-008 | merged (PR #10) |
 | LEX-010 | Attorney-first conversational workspace | WP12, WP13 | LEX-004 – LEX-009 | merged (PR #11) |
-| LEX-011 | Evaluation and benchmarking infrastructure | WP14 | LEX-002 – LEX-007 | merged (see PR) |
-| LEX-012 | Security, reliability and deployment preparation | WP15, WP16 | all | planned |
+| LEX-011 | Evaluation and benchmarking infrastructure | WP14 | LEX-002 – LEX-007 | merged (PR #12) |
+| LEX-012 | Security, reliability and deployment preparation | WP15, WP16 | all | merged (see PR) |
 
 Blocked across all phases: real-corpus acquisition (WP02, OPEN-2), real model and
 embedding providers (OPEN-6), hosting (OPEN-7), attorney-labelled benchmarks (WP14). These

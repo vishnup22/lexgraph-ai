@@ -5,6 +5,7 @@ runs, observations, scoring and labelling are wired correctly. The numbers measu
 script, not a model, and are never accuracy results.
 """
 
+import asyncio
 import uuid
 from dataclasses import replace
 
@@ -209,3 +210,21 @@ async def test_a_context_change_during_the_evaluation_is_not_scored(setup: Setup
         evidence = await harness.run(await _benchmark(setup, []))
     failed = evidence.observations["documented"].failed
     assert failed == "the evaluation matter's context changed during the evaluation"
+
+
+async def test_a_slow_model_cannot_exceed_the_case_time_limit(setup: Setup) -> None:
+    """LEX-012 review: the limit was only checked between whole executions of the run."""
+
+    async def hang() -> None:
+        await asyncio.sleep(60)
+
+    engine, actor, *_rest, model = setup
+    model.before = {"planner": hang}
+    harness = replace(await _harness(setup), timeout_seconds=3.0)
+    async with asyncio.timeout(20):
+        evidence = await harness.run(await _benchmark(setup, []))
+    observed = evidence.observations["documented"]
+    assert observed.failed is not None
+    assert "did not reach its report in time" in observed.failed
+    run = await engine.get_run(actor, uuid.UUID(observed.run_id))
+    assert run.cancel_requested

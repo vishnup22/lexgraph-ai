@@ -41,6 +41,7 @@ Web UI development (`services/web`): `pnpm install && pnpm dev` (proxies `/api` 
 | `services/api` | FastAPI service and `lexgraph-admin` operator CLI |
 | `services/web` | React + TypeScript research workspace, legal reader, approvals, ontology explorer |
 | `docs/adr` | Architecture decision records |
+| `docs/threat-model.md` | Assets, threats, controls and residual risks |
 | `ONTOLOGY.md` / `EVALUATION.md` / `DEPLOYMENT.md` | Ontology, evaluation and operations |
 | `datasets/fixtures/synthetic` | Fictional test documents; never legal authority |
 | `AGENTS.md` / `CLAUDE.md` | Engineering rules and quality gates |

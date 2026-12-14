@@ -16,7 +16,8 @@ Execution guarantees:
   ``HARD_CEILING``); a larger request is refused, never clamped. A run that asks for no
   particular budget gets the default budget, capped at the ceiling.
 * Cancellation is checked before every step. A step failure is retried at most
-  ``StepSpec.max_attempts`` times; budget exhaustion is never retried.
+  ``StepSpec.max_attempts`` times; budget exhaustion is never retried. A failed attempt
+  keeps the budget it spent and the model calls it made.
 """
 
 import uuid
@@ -24,10 +25,12 @@ from collections.abc import Awaitable, Callable, Mapping
 from datetime import timedelta
 
 from psycopg.types.json import Jsonb
+from pydantic import BaseModel
 
 from lexgraph.common.errors import (
     AuthorizationError,
     BudgetExceededError,
+    InvalidTextError,
     InvalidTransitionError,
     PolicyViolationError,
     RunCancelledError,
@@ -47,6 +50,7 @@ from lexgraph.workflows.model import (
     WorkflowDefinition,
 )
 from lexgraph.workflows.store import (
+    FailedAttempt,
     RunRecord,
     WorkflowStore,
     budget_from,
@@ -250,19 +254,27 @@ class WorkflowEngine:
             await self._store.finish(run, self._worker, RunStatus.CANCELLED)
             return True
         except BudgetExceededError as error:
-            await self._store.record_failed_attempt(
-                run, self._worker, f"{spec.name}: {error}", retry=False
-            )
+            failure = FailedAttempt(index, f"{spec.name}: {error}", ctx, retry=False)
+            await self._store.record_failed_attempt(run, self._worker, failure)
             return True
         except Exception as error:
             # Any step failure is recorded on the run (bounded retry, then failed); it is
             # never swallowed, and a failed step never produces an output.
-            retry = run.step_attempts + 1 < spec.max_attempts
             message = f"{spec.name}: {type(error).__name__}: {error}"
-            await self._store.record_failed_attempt(run, self._worker, message, retry=retry)
+            retry = run.step_attempts + 1 < spec.max_attempts
+            failure = FailedAttempt(index, message, ctx, retry=retry)
+            await self._store.record_failed_attempt(run, self._worker, failure)
             return True
         if not await self._creator_authorized(run):
             return True  # revoked while the step ran: its output is never stored
+        return await self._store_output(run, definition, ctx, output)
+
+    async def _store_output(
+        self, run: RunRecord, definition: WorkflowDefinition, ctx: StepContext, output: BaseModel
+    ) -> bool:
+        """Persist the step's output. True if the run stopped."""
+        index = run.next_step
+        spec = definition.steps[index]
         result = StepResult(
             index=index,
             name=spec.name,
@@ -271,5 +283,13 @@ class WorkflowEngine:
             gate=spec.gate,
             final=index == len(definition.steps) - 1,
         )
-        written = await self._store.complete_step(run, self._worker, result)
+        try:
+            written = await self._store.complete_step(run, self._worker, result)
+        except InvalidTextError as error:
+            # The output can never be stored (a model returned a NUL). Without a counted
+            # attempt the run would be reclaimed and repeated for ever.
+            retry = run.step_attempts + 1 < spec.max_attempts
+            failure = FailedAttempt(index, f"{spec.name}: {error}", ctx, retry=retry)
+            await self._store.record_failed_attempt(run, self._worker, failure)
+            return True
         return not written or result.gate is not None or result.final

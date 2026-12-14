@@ -10,7 +10,7 @@ from pydantic import SecretStr, ValidationError
 from lexgraph.common.errors import AuthenticationError, AuthorizationError
 from lexgraph.persistence.database import Database
 from lexgraph.security.model import Actor, Role
-from lexgraph.security.store import NewUser, SecurityRepository
+from lexgraph.security.store import MAX_DENIAL_ROWS, NewUser, SecurityRepository
 from lexgraph.security.tokens import MAX_ACTIVE_TOKENS, NewToken, TokenStore
 
 pytestmark = pytest.mark.anyio
@@ -23,6 +23,28 @@ async def _user(security: SecurityRepository, tenant: str, email: str, role: Rol
         NewUser(tenant_id=tenant, email=email, name=email, role=role, password=SecretStr(PASSWORD)),
     )
     return (await security.login(email, PASSWORD))[1]
+
+
+async def _itemized(database: Database, user_id: uuid.UUID) -> int:
+    async with database.transaction() as conn:
+        row = await (
+            await conn.execute(
+                "SELECT count(*)::int AS n FROM audit_log"
+                " WHERE action = 'security.denied' AND actor_id = %s",
+                (user_id,),
+            )
+        ).fetchone()
+    return int(row["n"]) if row else 0
+
+
+async def _counted(database: Database, user_id: uuid.UUID) -> int:
+    async with database.transaction() as conn:
+        row = await (
+            await conn.execute(
+                "SELECT sum(denials)::int AS n FROM denial_windows WHERE actor_id = %s", (user_id,)
+            )
+        ).fetchone()
+    return int(row["n"]) if row else 0
 
 
 @dataclass
@@ -93,6 +115,11 @@ async def test_tokens_are_scoped_and_rechecked_on_every_use(
         ).fetchone()
     assert denied is not None
     assert denied["n"] == 1
+    for _ in range(MAX_DENIAL_ROWS + 4):  # LEX-012 review: these were itemized without limit
+        with pytest.raises(AuthorizationError):
+            await tokens.resolve(token)
+    assert await _itemized(database, attorney.user_id) <= 2 * MAX_DENIAL_ROWS  # two minutes
+    assert await _counted(database, attorney.user_id) == MAX_DENIAL_ROWS + 5
     async with database.transaction() as conn:
         await conn.execute(
             "INSERT INTO matter_members (matter_id, user_id) VALUES (%s, %s)",

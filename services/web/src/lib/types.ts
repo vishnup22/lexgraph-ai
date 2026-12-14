@@ -429,3 +429,20 @@ export interface StoredSummary {
   created_at: string;
   report: SummaryReport;
 }
+
+export interface AuditEntry {
+  audit_id: number;
+  actor_id: string | null;
+  action: string;
+  target: string;
+  detail: Record<string, unknown>;
+  correlation_id: string | null;
+  created_at: string;
+}
+
+export interface LimitedDenials {
+  actor_id: string | null;
+  window_start: string;
+  denials: number;
+  not_itemized: number;
+}

@@ -1,5 +1,5 @@
 // MOCKED API (see mock.ts): UI behaviour only, not live end-to-end validation.
-import { expect, test } from "@playwright/test";
+import { expect, test, type Page } from "@playwright/test";
 import { PARA, ATTORNEY, RUN, GATE, mockApi } from "./mock";
 
 test("login leads to the matter list", async ({ page }) => {
@@ -133,4 +133,34 @@ test("a brief upload cannot start until its classification is declared", async (
     workflow_type: "brief_verification",
     payload: { title: "Synthetic brief", classification: 2 },
   });
+});
+
+/** Answers slowly, so that the second click of a double click arrives while the first waits. */
+async function slow(page: Page, path: string) {
+  await page.route(path, async (route) => {
+    await new Promise((resolve) => setTimeout(resolve, 500));
+    await route.fallback();
+  });
+}
+
+test("a double click records one review", async ({ page }) => {
+  const reviews: unknown[] = [];
+  await mockApi(page, ATTORNEY, [], [], reviews);
+  await slow(page, "**/api/reviews");
+  await page.goto("/#/runs/r1");
+  await page.getByLabel("Review comment").fill("Search again.");
+  await page.getByRole("button", { name: "Request more research" }).dblclick();
+  await expect(page.getByLabel("Review comment")).toHaveValue("");
+  expect(reviews).toHaveLength(1);
+});
+
+test("a double click starts one run", async ({ page }) => {
+  const started: unknown[] = [];
+  await mockApi(page, ATTORNEY, [], started);
+  await slow(page, "**/api/matters/m1/runs");
+  await page.goto("/#/matters/m1");
+  await page.getByLabel("Research question").fill("Must the evaluation be documented?");
+  await page.getByRole("button", { name: "Start", exact: true }).dblclick();
+  await expect(page).toHaveURL(/runs\/r1/);
+  expect(started).toHaveLength(1);
 });

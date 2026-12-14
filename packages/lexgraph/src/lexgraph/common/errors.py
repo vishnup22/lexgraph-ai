@@ -13,6 +13,10 @@ class InvalidIdentifierError(LexGraphError, ValueError):
     """An identifier does not match its required grammar."""
 
 
+class InvalidTextError(LexGraphError, ValueError):
+    """Text that cannot be stored or processed (e.g. it contains a NUL character)."""
+
+
 class IntegrityError(LexGraphError):
     """Stored content does not match its recorded hash or offsets."""
 

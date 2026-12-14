@@ -11,7 +11,7 @@ from enum import StrEnum
 from pathlib import Path
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict, Field, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, model_validator
 
 from lexgraph.workflows.model import (
     MAX_RUN_CALLS,
@@ -20,6 +20,7 @@ from lexgraph.workflows.model import (
     BudgetLimits,
 )
 
+DEVELOPMENT_CREDENTIAL = "lexgraph-dev-only"  # compose.yaml; refused in production
 LogLevel = Literal["DEBUG", "INFO", "WARNING", "ERROR"]
 
 _ENV = {
@@ -56,7 +57,8 @@ class Environment(StrEnum):
 
 
 class Settings(BaseModel):
-    model_config = ConfigDict(frozen=True, extra="forbid")
+    # Validation errors never show the input: it may hold credentials.
+    model_config = ConfigDict(frozen=True, extra="forbid", hide_input_in_errors=True)
 
     environment: Environment = Environment.DEVELOPMENT
     log_level: LogLevel = "INFO"
@@ -89,6 +91,26 @@ class Settings(BaseModel):
     reranker_url: str | None = None
     reranker_model: str | None = None
     retrieval_config_path: Path | None = None  # JSON retrieval policy (LEX-005)
+
+    @model_validator(mode="after")
+    def _production_is_safe(self) -> "Settings":
+        """Refuse to start a production service with development settings."""
+        if self.environment is not Environment.PRODUCTION:
+            return self
+        problems = [] if self.secure_cookies else ["LEXGRAPH_SECURE_COOKIES must be true"]
+        secrets = {
+            "LEXGRAPH_DATABASE_URL": self.database_url,
+            "LEXGRAPH_NEO4J_PASSWORD": self.neo4j_password,
+            "LEXGRAPH_QDRANT_API_KEY": self.qdrant_api_key,
+        }
+        problems += [
+            f"{name} uses the published development credential"
+            for name, value in secrets.items()
+            if value is not None and DEVELOPMENT_CREDENTIAL in value.get_secret_value()
+        ]
+        if problems:
+            raise ValueError("; ".join(problems))
+        return self
 
     @property
     def run_budget_ceiling(self) -> BudgetLimits:

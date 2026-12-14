@@ -7,6 +7,10 @@
   .dark {
     color-scheme: dark;
   }
+  /* Browsers give <mark> black text, unreadable on the dark highlight tints. */
+  .dark mark {
+    color: inherit;
+  }
 }
 
 /* Dark mode for the light palette the components use: panels darken, status tints become
@@ -51,7 +55,6 @@
   .dark .bg-purple-100 {
     background-color: color-mix(in oklab, var(--color-purple-500) 25%, transparent);
   }
-  .dark .text-stone-400,
   .dark .text-stone-500,
   .dark .text-stone-600,
   .dark .text-stone-700,

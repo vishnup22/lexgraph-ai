@@ -129,7 +129,7 @@ function ParagraphView({ paragraph, focus }: { paragraph: Paragraph; focus: Focu
       id={paragraph.paragraph_id}
       className={`rounded p-2 text-sm leading-relaxed ${focused ? "bg-amber-50 ring-2 ring-amber-400" : ""} ${paragraph.footnote_number !== null ? "text-xs text-stone-700" : ""}`}
     >
-      <span className="mr-2 font-mono text-xs text-stone-400">¶{paragraph.ordinal}</span>
+      <span className="mr-2 font-mono text-xs text-stone-500">¶{paragraph.ordinal}</span>
       {segment(paragraph.text, [...evidence, ...spans]).map((s, i) =>
         s.kind === "plain" ? (
           <span key={i}>{s.text}</span>

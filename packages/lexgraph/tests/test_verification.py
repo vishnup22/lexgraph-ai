@@ -198,6 +198,26 @@ class TestQuotations:
         assert "'unless'" in check.match.detail
         assert not check.passed
 
+    @pytest.mark.parametrize(
+        ("source", "left_out"),
+        [
+            ("Except as stated in Smith v. United States, the agency must consider price.", "Exc"),
+            ("The agency must consider price, per Smith v. Jones, unless told otherwise.", "unl"),
+            ("Unless Acme Corp. Agrees, the agency must consider price.", "Unless"),
+            ("Except under 41 U.S.C. Chapter 33, the agency must consider price.", "Exc"),
+            ("The agency must consider price, says Int\u2019l. Trade, only if asked.", "only"),
+        ],
+    )
+    def test_an_abbreviation_does_not_end_the_sentence(self, source: str, left_out: str) -> None:
+        """LEX-012 review: the period of "v." hid the sentence's condition or exception."""
+        result = verify_quotation("agency must consider price", source)
+        assert result.status is QuoteStatus.TRUNCATED
+        assert left_out in result.detail
+
+    def test_a_sentence_after_a_citation_is_still_its_own(self) -> None:
+        source = "The claim is not timely. Id. The protest is sustained. No costs are awarded."
+        assert verify_quotation("The protest is sustained.", source).whole_sentence
+
     def test_insertion_that_fits_nowhere_is_not_found(self) -> None:
         result = verify_quotation("The protest is [not] denied", DECISION)
         assert result.status is QuoteStatus.NOT_FOUND

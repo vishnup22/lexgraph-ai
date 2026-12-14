@@ -29,6 +29,7 @@ from lexgraph.security.passwords import dummy_hash, hash_password, verify_passwo
 MAX_FAILED_LOGINS = 5
 LOCKOUT = timedelta(minutes=15)
 SESSION_LIFETIME = timedelta(hours=8)
+MAX_DENIAL_ROWS = 30  # audit records of refused requests, per actor and minute
 _INVALID = "invalid email or password"
 
 
@@ -57,6 +58,32 @@ async def audit(
     """Append an audit record in the caller's transaction, tagged with the correlation id."""
     who = (actor.tenant_id, actor.user_id) if actor else (None, None)
     await _append(conn, who, action, target, detail)
+
+
+async def append_denial(
+    conn: Connection,
+    who: tuple[str | None, uuid.UUID | None],
+    target: str,
+    detail: dict[str, Any],
+) -> None:
+    """Audit a refused request. Beyond ``MAX_DENIAL_ROWS`` per actor and minute, refusals are
+    only counted (``denial_windows``), so a caller cannot flood the log; one
+    ``security.denials_limited`` record marks the point and no refusal goes uncounted."""
+    row = await (
+        await conn.execute(
+            "INSERT INTO denial_windows (tenant_id, actor_id, window_start, denials)"
+            " VALUES (%s, %s, date_trunc('minute', now()), 1)"
+            " ON CONFLICT (tenant_id, actor_id, window_start)"
+            " DO UPDATE SET denials = denial_windows.denials + 1 RETURNING denials",
+            who,
+        )
+    ).fetchone()
+    count = row["denials"] if row else 1
+    if count <= MAX_DENIAL_ROWS:
+        await _append(conn, who, "security.denied", target, detail)
+    elif count == MAX_DENIAL_ROWS + 1:
+        limit = {"recorded_per_minute": MAX_DENIAL_ROWS, "further_denials": "counted only"}
+        await _append(conn, who, "security.denials_limited", target, limit)
 
 
 async def tenant_audit(
@@ -237,7 +264,20 @@ class SecurityRepository:
     ) -> None:
         """Audit a refused request (tenant, actor) in its own committed transaction."""
         async with self._db.transaction() as conn:
-            await _append(conn, who, "security.denied", target, {"reason": reason})
+            await append_denial(conn, who, target, {"reason": reason})
+
+    async def limited_denials(self, tenant_id: str, limit: int = 100) -> list[dict[str, Any]]:
+        """Minutes in which refusals were counted rather than recorded one by one."""
+        async with self._db.transaction() as conn:
+            rows = await (
+                await conn.execute(
+                    "SELECT actor_id, window_start, denials, denials - %s AS not_itemized"
+                    " FROM denial_windows WHERE tenant_id = %s AND denials > %s"
+                    " ORDER BY window_start DESC, actor_id LIMIT %s",
+                    (MAX_DENIAL_ROWS, tenant_id, MAX_DENIAL_ROWS, limit),
+                )
+            ).fetchall()
+        return [dict(r) for r in rows]
 
     async def may_run(self, user_id: uuid.UUID, tenant_id: str, matter_id: uuid.UUID) -> bool:
         """Whether a run's creator is still active, in the tenant, a member of the matter and

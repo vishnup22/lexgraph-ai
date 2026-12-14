@@ -6,6 +6,7 @@ fabricating some). It verifies the plumbing and the deterministic safeguards; it
 nothing about the quality of any real model.
 """
 
+import asyncio
 import json
 import re
 import uuid
@@ -55,8 +56,9 @@ def _blocks(text: str) -> list[tuple[str, str]]:
 def _sentence(text: str) -> str:
     """A passage's first whole sentence. LEX-001 second pass: the mock used to quote raw
     40-60 character slices, which can leave out a qualification from the same sentence and
-    are now (correctly) TRUNCATED; a well-behaved model quotes whole sentences."""
-    return re.split(r"(?<=[.?!])\s+(?=[A-Z])", text, maxsplit=1)[0]
+    are now (correctly) TRUNCATED; a well-behaved model quotes whole sentences. LEX-012: it
+    also stopped at "RFP No. EX-0099", which is now TRUNCATED for the same reason."""
+    return re.split(r"(?<=[.?!])(?<!No\.)\s+(?=[A-Z])", text, maxsplit=1)[0]
 
 
 def _relations(blocks: list[tuple[str, str]]) -> dict[str, object]:
@@ -760,3 +762,29 @@ async def test_plan_packages_are_kept_per_run_and_bad_conversations_fail_as_inpu
     failed = await engine.get_run(actor, stray)
     assert failed.status is RunStatus.FAILED
     assert "not in this run's matter" in (failed.error or "")
+
+
+@pytest.mark.parametrize("workflow", ["brief_verification", "ontology_extraction"])
+async def test_cancellation_abandons_the_extraction_call_in_flight(
+    setup: tuple[WorkflowEngine, Actor, uuid.UUID, int, RuleBasedModel], workflow: str
+) -> None:
+    """LEX-012 review: these two calls were awaited to the end after a cancellation."""
+    engine, actor, matter, snapshot_id, model = setup
+    versions = await SnapshotRepository(engine._store.database).version_ids(snapshot_id)
+    brief = {"title": "Synthetic", "text": "Synthetic brief text.\n\n" * 10, "classification": 0}
+    payload = brief if workflow == "brief_verification" else {"version_id": versions[0]}
+    run_id = await engine.start(
+        actor,
+        RunRequest(
+            matter_id=matter, workflow_type=workflow, snapshot_id=snapshot_id, payload=payload
+        ),
+    )
+
+    async def cancel_then_hang() -> None:
+        await engine.cancel(actor, run_id)
+        await asyncio.sleep(60)
+
+    model.before = {"extractor": cancel_then_hang, "ontology_extractor": cancel_then_hang}
+    async with asyncio.timeout(15):
+        await engine.run_next()
+    assert (await engine.get_run(actor, run_id)).status is RunStatus.CANCELLED

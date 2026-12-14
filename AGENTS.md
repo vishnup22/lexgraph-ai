@@ -144,7 +144,7 @@ packages/lexgraph/src/lexgraph/   deterministic core library        (allowed lex
   common/       ids, hashing, text, limits, errors, request context  (none)
   documents/    versions, paragraphs, provenance, segmentation       (common)
   citations/    citation extraction and normalization                (common)
-  policy/       data-classification policy                           (common, documents)
+  policy/       data-classification policy, upload quarantine        (common, documents)
   evidence/     evidence id resolution and reference-scope checks    (common, documents)
   ingestion/    normalization: policy, versioning, quality gate      (common, documents,
                 and region-scoped citation extraction                  citations, policy)

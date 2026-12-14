@@ -26,6 +26,7 @@ from lexgraph.common.hashing import sha256_text
 from lexgraph.documents.builder import SourceDocument, build_document_version
 from lexgraph.documents.model import DataClassification, DocumentMetadata, Provenance
 from lexgraph.policy.classification import ClassificationPolicy, DataOperation
+from lexgraph.policy.uploads import admit_upload
 from lexgraph.retrieval.types import MetadataFilter, SearchCoverage
 from lexgraph.verification.lookup import SnapshotDecisionLookup
 from lexgraph.verification.quotes import verify_quotation
@@ -95,8 +96,9 @@ class BriefSteps:
         self._policy = policy
 
     def admit(self, brief: BaseModel) -> None:
-        classification = BriefInput.model_validate(brief).classification
-        self._policy.enforce(classification, DataOperation.MODEL_INFERENCE)
+        upload = BriefInput.model_validate(brief)
+        self._policy.enforce(upload.classification, DataOperation.MODEL_INFERENCE)
+        admit_upload(upload.text)
 
     def _upload(self, ctx: StepContext) -> tuple[BriefInput, EvidenceSet]:
         brief = BriefInput.model_validate(ctx.input)
@@ -114,7 +116,7 @@ class BriefSteps:
         prompt = gateway.prompts.render("assertion_extractor", {"document": upload.block()})
         ctx.record(upload.package(prompt, {"upload": "brief"}))
         await ctx.checkpoint()
-        extracted = await gateway.generate(prompt, ExtractedAssertions, ctx.budget)
+        extracted = await ctx.guarded(gateway.generate(prompt, ExtractedAssertions, ctx.budget))
         located = []
         for item in extracted.assertions:
             check = upload.registry.check_references([item.location_evidence_id], upload.scope)

@@ -157,6 +157,16 @@ class TestClient:
                 ROUTE, ChatRequest(system="s", user="u")
             )
 
+    @pytest.mark.parametrize("reported", ["m\x00", "m\ud800", "m" * 201, "\n"])
+    async def test_an_unusable_model_id_is_a_malformed_response(self, reported: str) -> None:
+        """LEX-012 review: it is stored with the call, so a NUL in it broke the run's record."""
+        payload = {"model": reported, "choices": [{"message": {"content": "{}"}}]}
+        body = json.dumps(payload).encode()  # JSON escapes: valid on the wire
+        with pytest.raises(ModelCallError, match="malformed"):
+            await chat(lambda _r: httpx.Response(200, content=body)).complete(
+                ROUTE, ChatRequest(system="s", user="u")
+            )
+
     async def test_api_key_header_and_json_schema(self, monkeypatch: pytest.MonkeyPatch) -> None:
         seen: list[httpx.Request] = []
 

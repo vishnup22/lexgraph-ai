@@ -65,12 +65,14 @@ export function ReviewPanel({
   const [selected, setSelected] = useState("report");
   const [comment, setComment] = useState("");
   const [error, setError] = useState<string | null>(null);
+  const [pending, setPending] = useState(false);
   const [outcome, setOutcome] = useState<ReviewOutcome | null>(null);
   const target = targets.data?.find((t) => t.target_id === selected);
   const sync = reportSync(targets.data, shownSha);
   const submit = (action: ReviewAction) => {
-    if (!target) return;
+    if (!target || pending) return; // a double click must not start two follow-up runs
     setError(null);
+    setPending(true);
     const review = {
       matter_id: matterId,
       run_id: runId,
@@ -80,17 +82,22 @@ export function ReviewPanel({
       action,
       comment,
     };
-    api.submitReview(review).then(
-      (result) => {
-        setOutcome(result);
-        setComment("");
-        history.reload();
-        onChanged();
-      },
-      (e: unknown) => {
-        setError(e instanceof Error ? e.message : String(e));
-      },
-    );
+    api
+      .submitReview(review)
+      .then(
+        (result) => {
+          setOutcome(result);
+          setComment("");
+          history.reload();
+          onChanged();
+        },
+        (e: unknown) => {
+          setError(e instanceof Error ? e.message : String(e));
+        },
+      )
+      .finally(() => {
+        setPending(false);
+      });
   };
   return (
     <Section title="Reviews">
@@ -108,6 +115,7 @@ export function ReviewPanel({
           comment={comment}
           onComment={setComment}
           actions={actionsFor(target, actor)}
+          pending={pending}
           onSubmit={submit}
         />
       )}
@@ -147,6 +155,7 @@ function ReviewForm({
   comment,
   onComment,
   actions,
+  pending,
   onSubmit,
 }: {
   targets: ReviewTarget[];
@@ -155,6 +164,7 @@ function ReviewForm({
   comment: string;
   onComment: (text: string) => void;
   actions: ReviewAction[];
+  pending: boolean;
   onSubmit: (action: ReviewAction) => void;
 }) {
   return (
@@ -192,7 +202,7 @@ function ReviewForm({
           <button
             key={action}
             className="rounded border px-3 py-1 text-sm disabled:opacity-50"
-            disabled={!comment.trim()}
+            disabled={pending || !comment.trim()}
             onClick={() => {
               onSubmit(action);
             }}

@@ -18,7 +18,7 @@ from lexgraph.common.errors import AuthenticationError, AuthorizationError
 from lexgraph.common.hashing import sha256_text
 from lexgraph.persistence.database import Database
 from lexgraph.security.model import Actor, Permission
-from lexgraph.security.store import SecurityRepository, _actor, _append, audit
+from lexgraph.security.store import SecurityRepository, _actor, append_denial, audit
 
 TOKEN_PREFIX = "lgx_"  # noqa: S105 - a public prefix that marks tokens, not a secret
 MAX_ACTIVE_TOKENS = 10
@@ -150,7 +150,7 @@ class TokenStore:
     async def record_invalid(self) -> None:
         """Audit a request with an unknown, expired or revoked token (no tenant is known)."""
         async with self._db.transaction() as conn:
-            await _append(conn, (None, None), "security.denied", "mcp", {"reason": "invalid token"})
+            await append_denial(conn, (None, None), "mcp", {"reason": "invalid token"})
 
     async def resolve(self, token: str) -> TokenGrant:
         """The grant for a presented token. Raises AuthenticationError for an unknown,
@@ -176,9 +176,8 @@ class TokenStore:
             await self._security.require_matter(actor, row["matter_id"], Permission.RUN_WORKFLOW)
         except AuthorizationError:
             async with self._db.transaction() as conn:
-                await audit(
-                    conn, actor, "security.denied", "mcp", {"reason": "token not authorized"}
-                )
+                who = (actor.tenant_id, actor.user_id)
+                await append_denial(conn, who, "mcp", {"reason": "token not authorized"})
             raise
         return TokenGrant(
             token_id=row["token_id"],

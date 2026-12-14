@@ -5,6 +5,7 @@ stored nor logged (it may be privileged); only the results are returned."""
 from fastapi import APIRouter, HTTPException, status
 from pydantic import BaseModel, Field
 
+from lexgraph.policy.uploads import admit_upload
 from lexgraph.security.model import Permission
 from lexgraph.verification.lookup import SnapshotDecisionLookup
 from lexgraph.verification.text_check import MAX_TEXT_CHARS, check_text
@@ -59,6 +60,7 @@ async def check_pasted_text(
     actor: ActorDep, services: ContainerDep, body: TextInput
 ) -> TextCheckView:
     actor.require(Permission.VIEW_MATTER)
+    admit_upload(body.text)  # damaged text would give misleading "not found" results
     snapshot = await services.snapshots.active()
     if snapshot is None:
         raise HTTPException(status.HTTP_409_CONFLICT, "no active corpus snapshot")

@@ -61,8 +61,8 @@ Target phases refer to the LEX roadmap in `PHASES.md` (owner-defined 2026-12-12)
 | `MIN_SUPPORT_WORDS` (8) is a fixed threshold that limits but cannot measure evidential sufficiency. | LEX-011 (WP14) |
 | Case-name heuristics: a longer name beginning with a lead word ("The …") is read as the shorter name; prose such as "GAO sustained Acme Corp., B-…" is NAME_AMBIGUOUS (false positive). | LEX-011 (WP14) |
 | Revocation cannot recall a model request already sent to an external provider. **Resolved in LEX-006:** an in-flight call is cancelled (its connection closed) within one 2 s poll of revocation or cancellation; a provider may still bill for a request it had begun. | LEX-006 (done) |
-| Every denied request writes one audit row; no audit-volume limits. | LEX-012 |
-| No audit page in the web UI (`GET /api/admin/audit` only). | LEX-012 |
+| Every denied request writes one audit row; no audit-volume limits. | Closed in LEX-012 (itemized up to a limit, then counted) |
+| No audit page in the web UI (`GET /api/admin/audit` only). | Closed in LEX-012 |
 | Accuracy of these rules on real legal text is unmeasured; synthetic dev gold label q-3 was changed to match the second-pass omission rule. | LEX-011 (WP14; blocked on OPEN-2 data access) |
 
 ## Behavior changes from the final review
@@ -116,7 +116,7 @@ reported as limited even if nothing followed (conservative).
 
 | Limitation | Target phase |
 |---|---|
-| Dense pre-filtering sends the eligible version ids with every query; beyond roughly 10⁴ versions this should become indexed payload fields (snapshot membership, metadata). (Paragraph kinds are already an indexed payload field, filtered inside the index.) | LEX-012 (scale-out; needs the OPEN-2 real corpus) |
+| Dense pre-filtering sends the eligible version ids with every query; beyond roughly 10⁴ versions this should become indexed payload fields (snapshot membership, metadata). (Paragraph kinds are already an indexed payload field, filtered inside the index.) | Open: scale-out, needs the OPEN-2 real corpus |
 | The vector index records the payload schema with the embedding model, so the first `index vectors` after upgrading reports every version as model-mismatched and re-embeds the corpus. Until that sync, points without the `kind` payload match no dense query: dense returns nothing and the trace does not mark it degraded. More generally, retrieval does not check that the snapshot is fully indexed before searching (pre-existing). | Run `lexgraph-admin index vectors` after upgrading (no deployment exists yet); index-completeness check: scale-out |
 | Graph scans stop after 10 pages per node (reported as `graph_scan_limited`). | LEX-003 |
 | A non-PUBLIC legacy version of a document that also has a PUBLIC version stays `withheld` in the graph index (withheld at read time, not purged). | LEX-003 |
@@ -154,7 +154,7 @@ reported as limited even if nothing followed (conservative).
 | Equivalent issues worded differently stay separate; no human merge tool yet. Approved interpretations are not carried forward to a new version of a decision. | LEX-008 (review tooling) |
 | Interpretive nodes written to Neo4j before LEX-003 remain withheld; interpretations are not projected to the graph (SQL traversal only). | Revisit with LEX-011 evaluation |
 | Regulation effective dates are not modelled (no regulation corpus). | BLOCKED (OPEN-2) |
-| The repository mixes LF and CRLF line endings (46 files CRLF from earlier sessions); no `.gitattributes`. | LEX-012 |
+| The repository mixes LF and CRLF line endings (46 files CRLF from earlier sessions); no `.gitattributes`. | Closed in LEX-012 |
 
 ## LEX-004 — context engineering and management
 
@@ -221,7 +221,7 @@ reported as limited even if nothing followed (conservative).
 | Limitation | Target phase |
 |---|---|
 | Real chat, embedding and reranking providers are not connected (OPEN-6); switching is exercised with MOCK backends and configuration only. | BLOCKED (OPEN-6) |
-| The MCP rate limiter is per process. | LEX-012 |
+| The MCP rate limiter is per process. | Open: needs the hosting decision (OPEN-7); `DEPLOYMENT.md` |
 | No token management UI. | LEX-010 |
 | No streaming transport, resources or prompts over MCP. | Not planned |
 
@@ -263,7 +263,7 @@ follow_up_1 → follow_up_2 → retrieve → synthesize → verify → challenge
 | Limitation | Target |
 |---|---|
 | Sufficiency thresholds (3 passages, 2 documents) and the issue and pass caps are uncalibrated (NOT YET MEASURED). | LEX-011 (evaluation; real calibration blocked on attorney labels) |
-| A failed step attempt does not persist the model calls it charged, so a retry may spend them again (pre-existing; bounded by `max_attempts`). | LEX-012 |
+| A failed step attempt does not persist the model calls it charged, so a retry may spend them again (pre-existing; bounded by `max_attempts`). | Closed in LEX-012 |
 | "Possible contrary authority" means a passage found only by adverse queries; it is not verified as adverse. | LEX-007 (assertion verification) |
 | A cancelled provider call may still be billed by the provider. | Inherent |
 
@@ -449,7 +449,7 @@ follow_up_1 → follow_up_2 → retrieve → synthesize → verify → challenge
 | Routing quality is limited to its patterns. It is measured only on synthetic unit cases; unusual phrasing leads to a choice, not a wrong run. | NOT YET MEASURED on real requests |
 | No memo drafting or matter briefing workflow: such requests are refused. | Future work package with its own evaluation |
 | Run status in chat refreshes on demand, not by push. | Documented |
-| Dark-mode contrast was checked by design, not by an automated accessibility audit. | LEX-012 |
+| Dark-mode contrast was checked by design, not by an automated accessibility audit. | Closed in LEX-012 (measured; two failures fixed) |
 
 ## LEX-011 — evaluation and benchmarking
 
@@ -483,3 +483,78 @@ follow_up_1 → follow_up_2 → retrieve → synthesize → verify → challenge
 | Matter context and the contrary search are not isolated by E6–E8. | Separate runs, once real cases exist |
 | The manifest does not record the state of the vector and graph indexes. | Reconcile before an evaluation (documented) |
 | E6–E8 are run from code, not the CLI. | When an evaluator account is provisioned |
+
+## LEX-012 — security, reliability and deployment preparation
+
+- **Upload quarantine** (`policy/uploads.py`): damaged, disguised or non-text uploads are
+  refused before anything is stored, with the reasons, hash and size. Also applied to the
+  pasted-text check.
+- **Limits**: 2 MiB request bodies, declared or streamed; refusals itemized up to 30 per
+  user and minute, then counted (migration 0010).
+- **Audit page** for administrators: paging, filtering and counted refusals.
+- **Production checks** at startup, a configuration contract (`DEPLOYMENT.md`), a threat
+  model (`docs/threat-model.md`) and a full-stack smoke test on a throwaway stack.
+- ADR-0015.
+
+### Defects found in existing code (fixed)
+
+| Defect | Fix | Regression test |
+|---|---|---|
+| A NUL character in any text field caused a 500. | Refused as invalid input (422). | `test_a_nul_character_anywhere_is_invalid_input_not_a_server_error` |
+| Document text reached the server log: driver errors quote it, uvicorn's handlers bypassed the JSON formatter, and the standalone worker never installed it. | Exceptions are logged as type and stack only, by every service process. | `test_exceptions_are_logged_without_their_messages`, `test_uvicorn_logs_go_through_…`, `test_the_standalone_worker_logs_…` |
+| API and proxy access logs recorded search queries. | Request logs leave out query strings. | `test_uvicorn_logs_go_through_…`; smoke test `check_logs` |
+| A model output containing NUL could not be stored, and the run was repeated without end, spending budget each time. | A failure to store an output is a counted attempt. | `test_an_output_that_cannot_be_stored_fails_after_bounded_retries` |
+| A failed attempt forgot the model calls it made, so a retry could overspend, and the audit trail lacked them. | Budget and calls are stored with the failed attempt. | `test_a_failed_attempt_keeps_the_model_calls_it_made` |
+| Contrast below WCAG AA: paragraph numbers (light, 2.49:1) and highlighted citations (dark, 2.24:1). | Colours changed. | e2e: every page in both modes |
+
+An existing test asserted that exception messages are logged (`RuntimeError: boom`). It now
+asserts the type and the absence of the message, because messages can quote privileged text.
+
+### Independent review
+
+The review of this phase reported 11 findings. All were confirmed and 10 are fixed in code;
+the last is documented. Checking them found three more defects (marked +).
+
+| Finding | Fix | Regression test |
+|---|---|---|
+| Quotations that drop their condition or exception still verified when a case or company name ("v.", "Corp.") stood between them: the period was read as the end of the sentence. | Periods of common legal abbreviations and initials do not end a sentence. Doubt joins sentences, which can only flag more. | `test_an_abbreviation_does_not_end_the_sentence` |
+| Search text reached the proxy's log when the API was down. | Error log off for `/api/`. | Smoke test `check_logs` (API stopped) |
+| A NUL in a model-call record (the provider's model id) still repeated a run without end. | Unusable model ids are a malformed response; records are stored with U+FFFD. | `test_an_unusable_model_id_is_a_malformed_response`, `test_an_unstorable_call_record_does_not_lose_the_attempt` |
+| Right-to-left embeddings and isolates were admitted in uploads. + So were the marks U+200F and U+061C; a test listed U+200F as harmless. Measured in Chromium. | Refused. | `test_damaged_text_is_refused_with_its_reason` |
+| Refusals of an MCP token whose owner lost access were itemized without limit. | Limited and counted like the others. | `test_tokens_are_scoped_and_rechecked_on_every_use` |
+| Cancelling or revoking did not stop the extraction calls of brief verification and ontology extraction. | `StepContext.guarded`. | `test_cancellation_abandons_the_extraction_call_in_flight` |
+| A double click on a review button started two follow-up runs. + The form that starts a run had the same defect. | Buttons are disabled while a request is pending. | e2e `a double click …` |
+| Library search passed no tenant: with the ontology hop enabled, every search was reported as degraded. | The tenant is passed. | `test_search_uses_the_tenants_approved_interpretations` |
+| The time limit per evaluation case was only checked between whole executions. | It interrupts the execution. | `test_a_slow_model_cannot_exceed_the_case_time_limit` |
+| Line endings were recorded as fixed before they were. | `.gitattributes` and normalization, in their own commit. | — |
+| Refused calls with invalid MCP tokens are on no audit page. | Documented (ADR-0015). | — |
+| + Invalid Unicode in a request field caused a 500, because the validation error echoed the input. | Validation errors do not contain the input. | `test_invalid_unicode_is_refused_without_echoing_the_input` |
+
+One mock model split sentences at "RFP No. EX-0099" and quoted the fragment. The first fix
+above now flags it, so the mock quotes the whole sentence; the expected result is unchanged.
+
+### Full-stack smoke test
+
+The first runs of the extended smoke test (every workflow in the worker container, a real
+browser, the logs of every container; MOCK model) found two more defects, both older than
+LEX-012. A later run on the final code passed.
+
+| Defect | Fix | Regression test |
+|---|---|---|
+| PostgreSQL wrote part of a rejected document to its own log (`CONTEXT`, `DETAIL`): a NUL in a research question or a brief put its text there. | JSON containing NUL is refused before it reaches the server; the server logs errors tersely (`compose.yaml`; a production requirement in `DEPLOYMENT.md`). | `test_a_nul_in_json_never_reaches_the_server`; smoke test `check_logs` |
+| The worker container was always "unhealthy": it inherited the API image's HTTP health check. | Disabled for the worker. | Smoke test (waits for the worker) |
+
+### LEX-012 limitations
+
+| Limitation | Target |
+|---|---|
+| Rate limiters are per process; no shared limiter. | Hosting decision (OPEN-7) |
+| No cloud deployment, infrastructure as code, OpenTelemetry exporter or backup test. | OPEN-7 |
+| No single sign-on, second factor or row-level security. | Before a pilot (`docs/threat-model.md`) |
+| A run that is cancelled or loses authorization during a step does not store the calls of that step. The run is over, so they cannot be spent again. | Documented |
+| The smoke test runs the workflows with a scripted MOCK model, and works only with Docker Desktop (it reaches the mock through `host.docker.internal`). | OPEN-6 |
+| Repeated submissions are prevented in the UI. The API has no idempotency key: two identical requests sent directly start two runs, each within its budget. | Before API clients exist |
+| The worker has no health check of its own. | Hosting decision (OPEN-7) |
+| Container base images are not scanned for vulnerabilities. | OPEN-7 |
+| Refused calls with invalid MCP tokens are visible only in the database. | Operator tooling, with hosting (OPEN-7) |
+| An evaluation run stopped by its time limit stays "running" until its lease expires and a worker closes it. | Documented |

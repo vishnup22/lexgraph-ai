@@ -178,13 +178,20 @@ class ResearchHarness:
 
     async def _settle(self, run_id: uuid.UUID) -> RunRecord:
         """Execute this run, and only this run, until it stops or the time limit passes.
-        The engine bounds each step's retries; another worker may also execute it."""
+        The engine bounds each step's retries; another worker may also execute it. A run
+        interrupted here keeps its lease: :meth:`_close` marks it to be cancelled, so whoever
+        claims it after the lease expires only closes it."""
         loop = asyncio.get_running_loop()
         deadline = loop.time() + self.timeout_seconds
         run = await self.engine.get_run(self.actor, run_id)
         while run.status not in _SETTLED and loop.time() < deadline:
-            if await self.engine.run_next(run_id) is None:
-                await asyncio.sleep(POLL_SECONDS)
+            try:
+                async with asyncio.timeout_at(deadline) as limit:
+                    if await self.engine.run_next(run_id) is None:
+                        await asyncio.sleep(POLL_SECONDS)
+            except TimeoutError:
+                if not limit.expired():
+                    raise  # not the time limit of the case
             run = await self.engine.get_run(self.actor, run_id)
         return run
 
