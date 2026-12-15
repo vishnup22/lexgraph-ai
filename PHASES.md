@@ -39,12 +39,21 @@ deployment, no spending.
 | LEX-009 | Document intelligence and hierarchical summarization | WP03, WP12 | LEX-004, LEX-008 | merged (PR #10) |
 | LEX-010 | Attorney-first conversational workspace | WP12, WP13 | LEX-004 – LEX-009 | merged (PR #11) |
 | LEX-011 | Evaluation and benchmarking infrastructure | WP14 | LEX-002 – LEX-007 | merged (PR #12) |
-| LEX-012 | Security, reliability and deployment preparation | WP15, WP16 | all | merged (see PR) |
+| LEX-012 | Security, reliability and deployment preparation | WP15, WP16 | all | merged (PR #13) |
 
 Blocked across all phases: real-corpus acquisition (WP02, OPEN-2), real model and
 embedding providers (OPEN-6), hosting (OPEN-7), attorney-labelled benchmarks (WP14). These
 block **measurement and deployment**, not code: each phase builds the interfaces and tests
 them with synthetic data and MOCK providers.
+
+**Roadmap status (2026-12-14).** Every phase above is merged into `develop`; the last is
+LEX-012 (PR #13, `b91542d`). CI on `develop` passes: 718 tests on Python 3.12 and 3.14 with
+live PostgreSQL, Neo4j and Qdrant (coverage 98.43% / 98.27%), the web job (10 unit tests, 44
+MOCKED-API e2e tests) and the secret scan. No phase is in progress. The owner has stopped
+feature development; the next step is the independent full-system audit
+(`FULL_SYSTEM_AUDIT.md`), and remediation starts only after the owner authorizes it. Every
+accuracy-dependent capability remains NOT YET MEASURED, and the BLOCKED items above are
+unchanged.
 
 ---
 

@@ -9,7 +9,14 @@ reconstructing F5.
 
 Status values: **Open** (not started) · **Implemented — pending review** (code and tests
 exist on a branch, not yet independently reviewed or merged) · **Closed** (reviewed and
-merged). LEX-001 was merged to `develop` on 2026-12-09 (PR #1, CI green).
+merged). LEX-001 was merged to `develop` on 2026-12-09 (PR #1, CI green). All phases through
+LEX-012 are merged (the last through PR #13 on 2026-12-14, CI green); every finding fixed
+before a merge is Closed. The limitation tables below stay open: they are not defects that a
+phase fixed, but known gaps with a target. Final CI on `develop`: 718 tests on Python 3.12
+and 3.14 with live datastores (coverage 98.43% / 98.27%), web and secret-scan jobs green.
+Targets named OPEN-2 (corpus), OPEN-6 (model providers), OPEN-7 (hosting) and WP14
+(attorney-labelled benchmark) remain blocked on owner decisions. The full-system audit of 2026-12-14 is reported
+separately in `FULL_SYSTEM_AUDIT.md`.
 
 ## LEX-001 — accuracy and security remediation
 
@@ -484,7 +491,7 @@ follow_up_1 → follow_up_2 → retrieve → synthesize → verify → challenge
 | The manifest does not record the state of the vector and graph indexes. | Reconcile before an evaluation (documented) |
 | E6–E8 are run from code, not the CLI. | When an evaluator account is provisioned |
 
-## LEX-012 — security, reliability and deployment preparation
+## LEX-012 — security, reliability and deployment preparation (merged to `develop`, PR #13)
 
 - **Upload quarantine** (`policy/uploads.py`): damaged, disguised or non-text uploads are
   refused before anything is stored, with the reasons, hash and size. Also applied to the
