@@ -22,7 +22,8 @@ attorney approval gates on every consequential output. Target: deployed public-d
 | 2026-12-08 | Implement all unblocked code-level WPs without per-WP approval; build acquisition tooling but do not run it. | WP02 tooling done; execution blocked. |
 | 2026-12-09 | Remediate audit findings on bugfix branches; do not commit or push a remediation until it is independently reviewed and approved. | LEX-001 implemented on `bugfix/lex-001-accuracy-security-remediation`, uncommitted, awaiting review. Findings tracked in `REMEDIATION.md`. |
 | 2026-12-09 | LEX-001 provisionally approved subject to a second-pass review (graph disclosure, case-name identity, omissions and qualifications, short quotations, integrity vs verdict, revocation boundaries, deployment budget limits); defer audit-volume hardening to LEX-012. | Second pass implemented on the same branch, uncommitted, awaiting review. |
-| 2026-12-12 | Complete the unblocked platform autonomously through LEX-003 – LEX-012: per phase, branch from `develop`, review, gates, PR, merge after CI; never merge into `main`; no data, model, deployment or spending changes. | Roadmap in `PHASES.md`; LEX-002 merged (PR #2). |
+| 2026-12-12 | Complete the unblocked platform autonomously through LEX-003 – LEX-012: per phase, branch from `develop`, review, gates, PR, merge after CI; never merge into `main`; no data, model, deployment or spending changes. | Roadmap in `PHASES.md`; LEX-002 merged (PR #2). Completed 2026-12-14: LEX-012 merged (PR #13). |
+| 2026-12-14 | Stop new feature development; move from implementation to full-system validation. Run an independent audit of the whole `develop` codebase without changing application behaviour; remediation needs separate authorization. `main` stays unchanged. | Audit reported in `FULL_SYSTEM_AUDIT.md`, data plan in `REAL_DATA_INTEGRATION_PLAN.md`. No feature work in progress. |
 
 ## 3. Delivery realism (stated plainly)
 
@@ -205,12 +206,22 @@ findings recorded from the LEX-001 review instead. Details and limitations: `REM
 Accuracy effects are unmeasured (synthetic fixtures and test-double embeddings only).
 The full agentic research loop is LEX-006.
 
-### LEX-003 – LEX-012 — remaining roadmap
+### LEX-003 – LEX-012 — roadmap (complete, 2026-12-14)
 Defined by the owner on 2026-12-12 and documented in `PHASES.md` (scope, dependencies,
 acceptance criteria, regression tests and business value of each phase). Each phase is a
 feature branch from `develop`, merged by PR after an independent review and CI; `main` is not
 updated. Limitations previously assigned to "the ontology phase" and "the evaluation phase"
 are now LEX-003 and LEX-011 (`REMEDIATION.md`).
+
+All twelve phases are merged into `develop` (PR #1, #2 and #4 – #13; the last merge is
+`b91542d`, 2026-12-14). Final CI on `develop` (run 49185866771): quality jobs on Python 3.12
+and 3.14 pass (718 tests each, with PostgreSQL, Neo4j and Qdrant; coverage 98.43% and
+98.27%), the web job passes (10 unit tests, 44 MOCKED-API Playwright tests), secret scan
+passes. `main` is still at `1b294ac`. The code is complete for the unblocked scope only: no
+result has been measured on real legal text or with a real model. Remaining blockers: WP02
+corpus (OPEN-2), model providers and budget (OPEN-6), hosting (OPEN-7), the attorney-labelled
+WP14 benchmark, and WP17 acceptance, which needs all of them. Open limitations per phase are
+listed in `REMEDIATION.md`.
 
 ### WP17 — End-to-end acceptance (blocked)
 Needs: (1) an authorized real corpus (OPEN-2); (2) approved model providers and budget
@@ -293,3 +304,4 @@ further government sources were accessed afterwards.
 | 2026-12-12 | LEX-010 attorney workspace | LEX-009 merged (PR #10, `00355f2`). Home, Chat, Matters, Library and Reviews. Deterministic chat routing (`POST /api/chat/route`): one clear workflow is proposed, a question that names a workflow or an unclear message asks the attorney to choose, direct requests to draft, file or send are refused with research still offered; nothing runs until the attorney confirms. Chat shows runs' real status, never generated answers; a message links only a run its author started in the matter, once (migration 0009). Review inbox (`GET /api/inbox`) with truncation. Reader shows each summary beside the original paragraph, only when hashes match and the report is not rejected. Comparison view; light and dark modes. ADR-0013. MOCK-TESTED (web e2e against a mocked API) and INTEGRATION-TESTED (API, routing). |
 | 2026-12-12 | LEX-011 evaluation | LEX-010 merged (PR #11, `b796d9d`). E1-E8 reconciled with the owner's definitions: E1-E5 retrieval (keyword, dense, hybrid, reranking, graph-assisted; X1-X3 keep citation lookup, multi-query and filters measurable), E6-E8 research (drafted findings, + independent verification, + contrary recheck and context) from one real workflow run per case, scored against graded relevance and known-false traps. Experiment manifests (benchmark hash, snapshot, code version, configurations, models; MOCK named) embedded in every report. SYNTHETIC adversarial fixture: 0/5 unfaithful quotations accepted; both original genuine partial quotations conservatively routed to review. ADR-0014. Independent review: twelve findings, all fixed with regression tests or corrected documentation (`REMEDIATION.md`); the most serious was that the harness could execute other matters' queued runs. 661 tests pass with integration required, 0 skipped, coverage 98%; ruff, mypy strict and vulture clean. Pipeline checks only; real accuracy NOT YET MEASURED. |
 | 2026-12-13 | LEX-012 security, reliability, deployment preparation | LEX-011 merged (PR #12, `82a2248`). Upload quarantine, 2 MiB request limit, refusals itemized up to a limit and then counted (migration 0010), audit page, production startup checks, threat model, configuration contract, ADR-0015. Found and fixed in existing code: privileged text in logs, runs repeated without end on text that cannot be stored, model calls forgotten by failed attempts, contrast below WCAG AA. Independent review: 11 findings, all confirmed, 10 fixed and 1 documented, plus three defects found while checking them; the most serious let a quotation that drops its condition verify when a case name stood between them (`REMEDIATION.md`). 718 tests pass with integration required (0 skipped), 98.27% coverage. Web: 10 unit and 44 MOCKED-API e2e tests. Full-stack smoke test on a throwaway stack passed: all five workflows and their cancellation in the worker container, isolation, invalid input, one LIVE browser journey, logs of every container; MOCK model, SYNTHETIC documents. Its first runs found two more defects (document text in PostgreSQL's log; a worker always reported unhealthy), both fixed. Line endings normalized to LF in a separate commit. No accuracy results exist. Still blocked: WP02 (OPEN-2), model providers (OPEN-6), hosting (OPEN-7), WP14 benchmark, WP17. |
+| 2026-12-14 | Roadmap complete; validation begins | LEX-012 merged through PR #13 (`b91542d`, 2026-12-14). CI on `develop` green: 718 tests on Python 3.12 (98.43%) and 3.14 (98.27%) with live datastores, web (10 unit, 44 MOCKED-API e2e), secrets. LEX-001 – LEX-012 are all merged; `main` unchanged at `1b294ac`. The owner stopped feature development and asked for an independent full-system audit (`FULL_SYSTEM_AUDIT.md`) and a real-data integration plan (`REAL_DATA_INTEGRATION_PLAN.md`); application code is not changed by the audit. Blockers unchanged: OPEN-2, OPEN-6, OPEN-7, WP14 benchmark, WP17. |
